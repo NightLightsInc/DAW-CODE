@@ -174,6 +174,10 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;font:inherit;co
 .splash[hidden]{display:none}
 .splash img{max-width:min(720px,88vw);height:auto;border-radius:12px;box-shadow:0 0 40px rgba(178,107,255,.35)}
 .splash p{margin:0;color:var(--dim);font-size:14px;letter-spacing:.04em}
+.rollwin{position:fixed;z-index:8640;max-height:82vh;display:flex;flex-direction:column;background:rgba(14,8,26,.98);border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.55);color:var(--text);overflow:hidden}
+.rollwin[hidden]{display:none}
+.rollwinbody{overflow:auto;padding:8px;min-height:320px}
+.rollwinbody .roll{margin:0}
 .eqfull{position:fixed;inset:0;z-index:9000;background:rgba(8,4,16,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:14px;box-sizing:border-box}
 .eqfullbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
 #eqFullCv{width:min(96vw,1200px);height:auto;max-height:70vh;border:1px solid var(--line);border-radius:10px;touch-action:none;cursor:crosshair;background:#120a1e}
@@ -690,7 +694,7 @@ function voice(v, vol, s, t, slot, r, dest) {
 function fireBeat(s, t) {
   VOICES.forEach((v, r) => {
     if (bmuted[r]) return;
-    v.notes.forEach(n => {
+    (v.notes || []).forEach(n => {
       if (n.s !== s) return;
       const pitched = PITCHED.includes(v.kind) || kits[kitIdx].slots[r];
       noteLen = n.len * sd(); noteBend = n.b || 0;
@@ -1577,7 +1581,13 @@ function playPreview(p) {
 function rollChoose(r) {
   if (!VOICES[r]) return;
   const c = rollClipNow();
-  if (!c) { kitMsg('Press Roll on this instrument in the rack to load it into the piano roll.'); return; }
+  if (!c) {
+    // Nothing is loaded yet: clicking an instrument loads it straight into the piano roll
+    rollChan = r; selClip = null; render(); renderRoll();
+    kitMsg('Piano roll: ' + VOICES[r].name + ' loaded. Click the grid to write notes.');
+    playPreview(60);
+    return;
+  }
   if (c && c.midi && selClip) {
     c.inst = VOICES[r];            // the same instrument row, so saving and opening keep the link
     c.slot = curSlots()[r];
@@ -1675,13 +1685,23 @@ function fillRollInst(c) {
   });
 })();
 function renderRoll() {
+  VOICES.forEach(v => { if (!v.notes) v.notes = []; });   // a new instrument may not have its note list yet
   const c = rollClipNow();
   $('rollSec').hidden = false;
   const wrap = document.querySelector('.rollWrap');
   if (wrap) wrap.hidden = !c;
   if (!c) {
-    $('rollName').textContent = 'Piano roll: nothing loaded yet. Press Roll on an instrument in the rack, or pick a take in the timeline.';
+    // The grid is always there; it stays empty until an instrument is loaded with Roll
+    if (wrap) wrap.hidden = false;
+    $('rollName').textContent = 'Press Roll on an instrument in the rack, or pick one from the library, to start writing notes.';
     fillRollInst(null);
+    const rows = ROLL_HI - ROLL_LO + 1, steps = 64;
+    const cv = $('roll'); cv.width = KEY_W + steps * CELL; cv.height = rows * ROW_H;
+    const g = cv.getContext('2d');
+    g.fillStyle = '#120a1e'; g.fillRect(0, 0, cv.width, cv.height);
+    for (let r = 0; r < rows; r++) { g.fillStyle = '#1f1533'; g.fillRect(KEY_W, r * ROW_H + ROW_H - 1, cv.width - KEY_W, 1); }
+    for (let s2 = 0; s2 <= steps; s2++) { g.fillStyle = s2 % 16 === 0 ? '#5a3a8a' : (s2 % 4 === 0 ? '#33204f' : '#1f1533'); g.fillRect(KEY_W + s2 * CELL, 0, 1, cv.height); }
+    drawRollKeys();
     return;
   }
   rollExtend(c);
@@ -1718,6 +1738,7 @@ function renderRoll() {
   drawLanes(c);
 }
 function rollExtend(c) {
+  if (!c.notes) c.notes = [];
   if (c.trimmed) return;
   const end = c.notes.reduce((m, n) => Math.max(m, n.s + n.len), 0);
   const need = Math.ceil((end + 32) / 16) * 16;
@@ -1732,7 +1753,9 @@ function loopLen() {
 function afterRollEdit() { refreshBeat(); render(); if (playing) play(pos); }
 let rollSelNotes = new Set();
 $('roll').addEventListener('pointerdown', e => {
-  const c = rollClipNow(); if (!c || e.button !== 0) return;
+  const c = rollClipNow();
+  if (!c) { if (e.button === 0) kitMsg('Press Roll on an instrument first, then you can write notes here.'); return; }
+  if (e.button !== 0) return;
   const q = rollPos(e);
   if (q.s < 0 || q.s >= c.steps || q.p < ROLL_LO || q.p > ROLL_HI) return;
   const n = rollNoteAt(c, q.s, q.p);
@@ -6152,19 +6175,65 @@ function closeFxWindow() {
 
 // ---------- The piano roll and the instrument folder work together ----------
 // Opens the Piano roll folder and shows the roll, so pressing Roll on an instrument visibly loads it
+let rollWin = null, rollHome = null;
+// Opens the piano roll as a window over the DAW, so it always appears on screen when Roll is pressed
 function showRollFolder() {
-  const d = $('fRoll'); if (!d) return;
-  $('side').querySelectorAll('details').forEach(o => { if (o !== d) o.open = false; });
-  d.open = true;
-  $('side').classList.add('expanded');
-  // Draw the roll again once the folder is on screen, so it shows straight away
+  const rs = $('rollSec'); if (!rs) return;
+  if (!rollWin) {
+    const el = document.createElement('div');
+    el.id = 'rollWin'; el.className = 'rollwin'; el.hidden = true; el.setAttribute('role', 'dialog');
+    const head = document.createElement('div'); head.className = 'fxwinhead';
+    const title = document.createElement('strong'); title.textContent = 'Piano roll';
+    const close = mkBtn('Close', 'rollwinclose', false);
+    head.append(title, close);
+    const body = document.createElement('div'); body.className = 'rollwinbody';
+    el.append(head, body);
+    document.body.append(el);
+    rollWin = { el, body };
+    close.addEventListener('click', () => closeRollWindow());
+    let drag = null;
+    head.addEventListener('pointerdown', e => {
+      if (e.target.closest('button')) return;
+      const r = el.getBoundingClientRect();
+      drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, id: e.pointerId };
+      head.setPointerCapture(e.pointerId);
+    });
+    head.addEventListener('pointermove', e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      el.style.left = Math.max(-el.offsetWidth + 80, Math.min(e.clientX - drag.dx, innerWidth - 80)) + 'px';
+      el.style.top = Math.max(0, Math.min(e.clientY - drag.dy, innerHeight - 40)) + 'px';
+    });
+    const endDrag = () => { drag = null; };
+    head.addEventListener('pointerup', endDrag); head.addEventListener('pointercancel', endDrag);
+  }
+  if (!rollHome) rollHome = { parent: rs.parentNode, next: rs.nextSibling };
+  rollWin.body.append(rs);
+  rs.hidden = false;
+  const w = Math.min(1100, innerWidth - 24);
+  rollWin.el.style.width = w + 'px';
+  rollWin.el.style.left = Math.max(12, (innerWidth - w) / 2) + 'px';
+  rollWin.el.style.top = '72px';
+  rollWin.el.hidden = false;
   renderRoll();
-  requestAnimationFrame(() => { renderRoll(); const rs = $('rollSec'); if (rs) rs.scrollIntoView({ block: 'nearest' }); });
+  requestAnimationFrame(renderRoll);
+}
+function closeRollWindow() {
+  const rs = $('rollSec');
+  if (rs && rollHome) {
+    const ok = rollHome.next && rollHome.next.parentNode === rollHome.parent;
+    rollHome.parent.insertBefore(rs, ok ? rollHome.next : null);
+  }
+  if (rollWin) rollWin.el.hidden = true;
 }
 // Whenever the Piano roll folder is opened, the roll is drawn again so it is never blank
-(function redrawRollWhenOpened() {
+// The Piano roll folder (and its tab on the folder bar) opens the roll window instead of an empty folder
+(function pianoRollFolderOpensWindow() {
   const d = $('fRoll'); if (!d) return;
-  d.addEventListener('toggle', () => { if (d.open) requestAnimationFrame(renderRoll); });
+  d.addEventListener('toggle', () => {
+    if (!d.open) return;
+    d.open = false;          // the folder stays closed; the roll itself opens in its window
+    showRollFolder();
+  });
 })();
 // Keeps the instrument strip above the roll in step with the rack: add, remove, rename, or change a sound
 (function keepRollInStep() {
