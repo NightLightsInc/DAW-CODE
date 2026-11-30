@@ -309,6 +309,8 @@ footer{display:none}
 .mmbars{display:flex;gap:3px;height:44px;align-items:stretch}
 .mmwrap{position:relative;width:7px;height:44px;border-radius:3px;overflow:hidden;background:linear-gradient(to top,#3ddc84 0%,#3ddc84 72%,#ffd60a 84%,#ff9f1a 92%,#ff3b3b 98%,#ff3b3b 100%);box-shadow:inset 0 1px 2px rgba(0,0,0,.6)}
 .mmmask{position:absolute;left:0;right:0;top:0;height:100%;background:#0a0712}
+.tlevel{position:relative;width:100%;max-width:90px;height:6px;border-radius:4px;background:#0a0712;overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.6);margin-top:2px}
+.tlfill{position:absolute;left:0;top:0;bottom:0;width:0%;border-radius:4px;background:linear-gradient(to right,#3ddc84 0%,#3ddc84 72%,#ffd60a 86%,#ff9f1a 93%,#ff3b3b 100%)}
 .mmhold{position:absolute;left:0;right:0;height:2px;background:#ffffff;opacity:.9}
 .mmdb{min-width:0;font-size:11px;font-variant-numeric:tabular-nums}
 .mmdb.clip{color:#ff3b3b;font-weight:700}
@@ -961,8 +963,22 @@ function endMix() {
   if (r && r.state !== 'inactive') r.stop();
   updateButtons();
 }
+async function exportMixOffline(fmt) {
+  kitMsg('Rendering the mix...');
+  try {
+    init();
+    const buf = await renderTracks(tracks, 44100);
+    if (!buf) { kitMsg('Nothing to export yet. Add a take or a beat first.'); return; }
+    if (fmt === 'wav') return saveFile(new Blob([encodeWavStereo(buf)], { type: 'audio/wav' }), nameFor('wav'));
+    if (fmt === 'flac') return saveFile(new Blob([encodeFlac(buf)], { type: 'audio/flac' }), nameFor('flac'));
+    if (fmt === 'aiff') return saveFile(new Blob([encodeAiff(buf)], { type: 'audio/aiff' }), nameFor('aiff'));
+    if (fmt === 'mp3') { await loadLame(); return saveFile(encodeMp3(buf), nameFor('mp3')); }
+  } catch (err) { nlReportError('NL-040', fmt, err); kitMsg('Export failed: ' + err.message); }
+}
 function exportMix(fmt) {
   if (mixRec) { endMix(); return; }
+  // Audio formats render straight from the project, so the song does not have to play through
+  if (fmt !== 'mp4' && !shareNext) { exportMixOffline(fmt); return; }
   exportFmt = fmt;
   init(); pause();
   const chunks = [];
@@ -3949,9 +3965,10 @@ function autoTuneSel() {
   let c = selClip ? findClip(selClip) : null;
   if (!c && tracks[sel]) c = tracks[sel].clips.find(x => !x.live && pos >= x.start && pos < x.start + x.dur) || null;
   if (!c || c.midi || !c.buf) { kitMsg('Select a recorded or imported take first'); return; }
-  const owner = tracks.find(t => t.clips.includes(c));
-  const sr = c.buf.sampleRate, o = Math.round((c.off || 0) * sr), len = Math.round(c.dur * sr);
-  const seg = c.buf.getChannelData(0).slice(o, Math.min(o + len, c.buf.length));
+  // Always tune the original recording, even if this take was tuned before
+  const base = c.untuned || { buf: c.buf, off: c.off, dur: c.dur };
+  const sr = base.buf.sampleRate, o = Math.round((base.off || 0) * sr), len = Math.round(base.dur * sr);
+  const seg = base.buf.getChannelData(0).slice(o, Math.min(o + len, base.buf.length));
   const kSel = $('atKeySel').value, sSel = $('atScaleSel').value;
   const key = kSel === 'project' ? scaleKey : +kSel;
   const name = sSel === 'project' ? scaleName : sSel;
@@ -3967,9 +3984,11 @@ function autoTuneSel() {
   const mix = +$('atMix').value / 100, gain = Math.pow(10, +$('atGain').value / 20);
   const nb = ctx.createBuffer(1, tuned.length, sr), d = nb.getChannelData(0);
   for (let i = 0; i < d.length; i++) d[i] = (seg[i] * (1 - mix) + tuned[i] * mix) * gain;
-  const clip = { id: uid(), name: c.name + ' (tuned)', start: c.start, dur: nb.duration, buf: nb, off: 0, wave: waveOf(nb) };
-  owner.clips.push(clip); selClip = clip.id; render();
-  kitMsg('Auto-tuned copy added. The original is unchanged');
+  // Tuned in place: the take on the highlighted track changes, no new layer is added
+  if (!c.untuned) c.untuned = { buf: c.buf, off: c.off, dur: c.dur, wave: c.wave };
+  c.buf = nb; c.off = 0; c.dur = nb.duration; c.wave = waveOf(nb);
+  selClip = c.id; render();
+  kitMsg('Auto-tuned. The take on this track is tuned in place.');
 }
 $('atBtn').addEventListener('click', autoTuneSel);
 $('atBox').append($('atBtn').closest('.atpanel'));
@@ -4090,12 +4109,14 @@ async function renderTracks(list, sr, withMaster = true) {
   ctx = oc;
   try {
     const masterIn = oc.createGain();
+    masterIn.gain.value = +$('master').value;
     let prev = masterIn;
     if (withMaster) masterFx.forEach(f => { const fx = mkFx(f.type, f.p); prev.connect(fx.in); prev = fx.out; });
     prev.connect(oc.destination);
     list.forEach(t => {
       if (t.mute || (withMaster && anySolo && !t.solo)) return;
       const tIn = oc.createGain(), pn = oc.createStereoPanner();
+      tIn.gain.value = t.vol ?? 1;
       pn.pan.value = t.pan || 0;
       let p2 = tIn;
       (t.fx || []).forEach(f => { const fx = mkFx(f.type, f.p); p2.connect(fx.in); p2 = fx.out; });
@@ -4107,7 +4128,7 @@ async function renderTracks(list, sr, withMaster = true) {
             if (n.s >= c.steps) return;
             const st = c.start + n.s * stepLen, len = Math.min(n.len, c.steps - n.s) * stepLen;
             noteLen = len; noteBend = n.b || 0;
-            voice({ ...c.inst, f: midiFreq(n.p + (c.pitch || 0)) }, t.vol * (n.v ?? 1), n.s, st, c.slot, -1, tIn);
+            voice({ ...c.inst, f: midiFreq(n.p + (c.pitch || 0)) }, n.v ?? 1, n.s, st, c.slot, -1, tIn);
             noteLen = prevNoteLen; noteBend = prevBend;
           });
           return;
@@ -4115,7 +4136,7 @@ async function renderTracks(list, sr, withMaster = true) {
         if (!c.buf) return;
         const rate = Math.pow(2, (c.pitch || 0) / 12);
         const src = oc.createBufferSource(); src.buffer = c.buf; src.playbackRate.value = rate;
-        const g = oc.createGain(); g.gain.value = t.vol;
+        const g = oc.createGain(); g.gain.value = c.vol ?? 1;
         src.connect(g); g.connect(tIn);
         fadeEnv(g, c, t, c.start, 0);
         src.start(c.start, c.off || 0, c.dur * rate);
@@ -5937,9 +5958,9 @@ function applyBeatPreset(b) {
     const take = takeId ? findClip(takeId) : null;
     if (laneIdx !== null && laneIdx !== undefined && tracks[laneIdx]) {
       menu.append(action('Effects on ' + tracks[laneIdx].name, () => openTrackEffects(laneIdx)));
+      menu.append(action('Auto-tune', () => openAtWindow(take && !take.live ? take.id : null)));
       const hr = document.createElement('div'); hr.style.borderTop = '1px solid var(--line)'; hr.style.margin = '4px 0'; menu.append(hr);
     }
-    if (take) menu.append(action('Set autotune', () => { selClip = take.id; $('atBtn').click(); }));
     menu.append(action('Add track layer', () => $('addTrack').click()));
     menu.append(action('Split', () => $('splitBtn').click()));
     menu.append(action('Duplicate', () => $('dupTrack').click()));
@@ -6125,8 +6146,15 @@ function showRollFolder() {
   $('side').querySelectorAll('details').forEach(o => { if (o !== d) o.open = false; });
   d.open = true;
   $('side').classList.add('expanded');
-  const rs = $('rollSec'); if (rs) rs.scrollIntoView({ block: 'nearest' });
+  // Draw the roll again once the folder is on screen, so it shows straight away
+  renderRoll();
+  requestAnimationFrame(() => { renderRoll(); const rs = $('rollSec'); if (rs) rs.scrollIntoView({ block: 'nearest' }); });
 }
+// Whenever the Piano roll folder is opened, the roll is drawn again so it is never blank
+(function redrawRollWhenOpened() {
+  const d = $('fRoll'); if (!d) return;
+  d.addEventListener('toggle', () => { if (d.open) requestAnimationFrame(renderRoll); });
+})();
 // Keeps the instrument strip above the roll in step with the rack: add, remove, rename, or change a sound
 (function keepRollInStep() {
   const orig = buildBeat;
@@ -6192,6 +6220,87 @@ function eqCardTick() {
   });
 }
 requestAnimationFrame(eqCardTick);
+
+// ---------- Level for each track: shows the sound of that track's audio as it plays on the timeline ----------
+let tapSilence = null;
+(function trackLevels() {
+  function tick() {
+    requestAnimationFrame(tick);
+    if (!ctx) return;
+    if (!tapSilence) { tapSilence = ctx.createGain(); tapSilence.gain.value = 0; tapSilence.connect(ctx.destination); }
+    document.querySelectorAll('#lanes .lane').forEach(row => {
+      const hdr = row.querySelector('.hdr'); if (!hdr) return;
+      let bar = hdr.querySelector('.tlevel');
+      if (!bar) {
+        bar = document.createElement('div'); bar.className = 'tlevel';
+        const fill = document.createElement('div'); fill.className = 'tlfill'; bar.append(fill);
+        hdr.append(bar);
+      }
+      const tr = tracks[+row.dataset.i], b = tr && tr.bus;
+      let db = -100;
+      if (b && playing) {
+        // A reading tap on this track's output: it does not change the sound
+        if (!b.an) { b.an = ctx.createAnalyser(); b.an.fftSize = 1024; b.buf = new Float32Array(1024); b.pan.connect(b.an); b.an.connect(tapSilence); }
+        b.an.getFloatTimeDomainData(b.buf);
+        let pk = 0; for (let k = 0; k < b.buf.length; k++) { const a = Math.abs(b.buf[k]); if (a > pk) pk = a; }
+        db = pk > 0 ? 20 * Math.log10(pk) : -100;
+      }
+      const pct = Math.max(0, Math.min(100, (db + 60) / 60 * 100));
+      const fill = bar.firstChild;
+      fill.style.width = pct + '%';
+    });
+  }
+  requestAnimationFrame(tick);
+})();
+
+// ---------- Auto-tune window: the auto-tune panel pulled up over the DAW ----------
+let atWin = null, atHome = null;
+function openAtWindow(takeId) {
+  if (takeId) selClip = takeId;
+  const panel = document.querySelector('.atpanel'); if (!panel) return;
+  if (!atWin) {
+    const el = document.createElement('div');
+    el.id = 'atWin'; el.className = 'fxwin'; el.hidden = true; el.setAttribute('role', 'dialog');
+    const head = document.createElement('div'); head.className = 'fxwinhead';
+    const title = document.createElement('strong'); title.textContent = 'Auto-tune';
+    const close = mkBtn('Close', 'atwinclose', false);
+    head.append(title, close);
+    const body = document.createElement('div'); body.className = 'fxwinbody';
+    el.append(head, body);
+    document.body.append(el);
+    atWin = { el, body };
+    close.addEventListener('click', () => closeAtWindow());
+    let drag = null;
+    head.addEventListener('pointerdown', e => {
+      if (e.target.closest('button')) return;
+      const r = el.getBoundingClientRect();
+      drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, id: e.pointerId };
+      head.setPointerCapture(e.pointerId);
+    });
+    head.addEventListener('pointermove', e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      el.style.left = Math.max(-el.offsetWidth + 80, Math.min(e.clientX - drag.dx, innerWidth - 80)) + 'px';
+      el.style.top = Math.max(0, Math.min(e.clientY - drag.dy, innerHeight - 40)) + 'px';
+    });
+    const endDrag = () => { drag = null; };
+    head.addEventListener('pointerup', endDrag); head.addEventListener('pointercancel', endDrag);
+  }
+  if (!atHome) atHome = { parent: panel.parentNode, next: panel.nextSibling };
+  atWin.body.append(panel);
+  atWin.el.style.left = Math.max(12, innerWidth - 420) + 'px';
+  atWin.el.style.top = '96px';
+  atWin.el.style.width = 'min(400px, 92vw)';
+  atWin.el.hidden = false;
+  kitMsg(selClip ? 'Auto-tune for the selected take. Adjust the settings, then press Set autotune.' : 'Select a take, then press Set autotune.');
+}
+function closeAtWindow() {
+  const panel = document.querySelector('.atpanel');
+  if (panel && atHome) {
+    const ok = atHome.next && atHome.next.parentNode === atHome.parent;
+    atHome.parent.insertBefore(panel, ok ? atHome.next : null);
+  }
+  if (atWin) atWin.el.hidden = true;
+}
 </script>
 </body>
 </html>
