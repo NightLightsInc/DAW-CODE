@@ -178,6 +178,15 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;font:inherit;co
 .rollwin[hidden]{display:none}
 .rollwinbody{overflow:auto;padding:8px;min-height:320px}
 .rollwinbody .roll{margin:0}
+.loopregion{position:absolute;top:0;bottom:0;background:rgba(127,211,255,.12);border-left:2px solid #7fd3ff;border-right:2px solid #7fd3ff;pointer-events:none;z-index:1}
+.loopregion[hidden]{display:none}
+#loopBtn[aria-pressed="true"]{outline:2px solid #7fd3ff}
+*{scrollbar-width:auto;scrollbar-color:#6a4a9a #120a1e}
+*::-webkit-scrollbar{width:16px;height:16px}
+*::-webkit-scrollbar-track{background:#120a1e;border-radius:8px}
+*::-webkit-scrollbar-thumb{background:#6a4a9a;border-radius:8px;border:3px solid #120a1e}
+*::-webkit-scrollbar-thumb:hover{background:#b26bff}
+*::-webkit-scrollbar-corner{background:#120a1e}
 .eqfull{position:fixed;inset:0;z-index:9000;background:rgba(8,4,16,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:14px;box-sizing:border-box}
 .eqfullbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
 #eqFullCv{width:min(96vw,1200px);height:auto;max-height:70vh;border:1px solid var(--line);border-radius:10px;touch-action:none;cursor:crosshair;background:#120a1e}
@@ -443,7 +452,7 @@ main{grid-column:2;grid-row:2;min-width:0;min-height:0;overflow:auto;display:fle
     <output id="clock">0:00.0</output>
     <span id="bpmDetect" class="bpmdetect" title="Tempo of the audio playing right now">BPM --</span>
     <label class="ctl">Tempo <input id="bpm" type="range" min="10" max="300" value="96"><output id="bpmOut">96</output></label>
-    <label class="ctl">Zoom <input id="zoom" type="range" min="1" max="400" value="80"></label>
+    <label class="ctl">Zoom <input id="zoom" type="range" min="1" max="1500" value="80"></label>
     <label class="ctl">Master <input id="master" type="range" min="0" max="1" step="0.01" value="0.8"></label>
     <label class="ctl"><input id="snap" type="checkbox" checked> Snap to beat</label>
     <button id="addTrack">Add track</button>
@@ -596,7 +605,7 @@ const bvol = VOICES.map(v => v.vol);
 const COLORS = ['#b26bff', '#e05cff', '#d6a6ff', '#8f5bff', '#ff7ad9', '#c79bff'];
 let colorIdx = 0;
 const mkTrack = name => ({ name, color: COLORS[colorIdx++ % COLORS.length], vol: .8, mute: false, solo: false, clips: [] });
-let tracks = [mkTrack('Track 1')];
+let tracks = [1, 2, 3, 4, 5, 6].map(n => mkTrack('Track ' + n));   // the project starts with six layers
 const uid = () => Math.random().toString(36).slice(2, 9);
 
 let ctx = null, master = null, recDest = null, noiseBuf = null, micStream = null;
@@ -623,10 +632,10 @@ function init() {
     master.channelCount = 2; master.channelCountMode = 'explicit';
     meterAns = [ctx.createAnalyser(), ctx.createAnalyser()];
     meterAns.forEach(a => { a.fftSize = 1024; });
-    const msplit = ctx.createChannelSplitter(2);
-    master.connect(msplit); msplit.connect(meterAns[0], 0); msplit.connect(meterAns[1], 1);
+    meterSplit = ctx.createChannelSplitter(2);
+    master.connect(meterSplit); meterSplit.connect(meterAns[0], 0); meterSplit.connect(meterAns[1], 1);
     // Browsers only keep analysers running when they lead to the output, so they feed a silent gain (muted, so nothing is heard)
-    const meterSilence = ctx.createGain(); meterSilence.gain.value = 0;
+    meterSilence = ctx.createGain(); meterSilence.gain.value = 0;
     meterAns.forEach(a => a.connect(meterSilence));
     meterSilence.connect(ctx.destination);
     noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 0.5, ctx.sampleRate);
@@ -849,7 +858,9 @@ function beatTick() {
   }
   timer = setTimeout(beatTick, 25);
 }
+let followOn = true, autoLeft = 0;
 function play(from) {
+  followOn = false; autoLeft = $('arr').scrollLeft;   // playback never moves the screen; you scroll it yourself
   init(); stopSrc();
   playBus = ctx.createGain(); playBus.connect(master);
   playing = true; pos0 = from; t0 = ctx.currentTime + 0.05;
@@ -882,9 +893,10 @@ function frame() {
   if (!playing) { rafOn = false; return; }
   pos = curPos(); updateClock(); placePlayhead();
   const arr = $('arr'), x = HDR + pos * px;
-  if (x > arr.scrollLeft + arr.clientWidth - 60) arr.scrollLeft = x - arr.clientWidth * 0.3;
+  if (followOn && x > arr.scrollLeft + arr.clientWidth - 60) { arr.scrollLeft = x - arr.clientWidth * 0.3; autoLeft = arr.scrollLeft; }
   const end = clipsEnd();
-  if (end > 0 && !rec && !mixRec && pos > end + 0.5) play(0);
+  if (loopOn && loopB > loopA && pos >= loopB) play(loopA);
+  else if (end > 0 && !rec && !mixRec && pos > end + 0.5) play(0);
   requestAnimationFrame(frame);
 }
 
@@ -1484,6 +1496,7 @@ function scheduleMidiWin(hi) {
   const { from, when } = midiWin, lo = midiWin.upto;
   if (hi <= lo) return;
   const step = sd(), solo = tracks.some(t => t.solo);
+  if (loopOn && loopB > loopA) hi = Math.min(hi, loopB);
   tracks.forEach(tr => {
     if (tr.mute || (solo && !tr.solo) || !tr.bus) return;
     let tg = midiWin.tg.get(tr);
@@ -4458,7 +4471,7 @@ async function loadProject(data) {
     }
     newTracks.push({ name: t.name, color: t.color, vol: t.vol, pan: t.pan || 0, mute: !!t.mute, solo: !!t.solo, fx: t.fx || [], clips });
   }
-  tracks = newTracks.length ? newTracks : [mkTrack('Track 1')];
+  tracks = newTracks.length ? newTracks : [1, 2, 3, 4, 5, 6].map(n => mkTrack('Track ' + n));
   sel = 0; trackSet = new Set(); selClip = null; editSel = null; rollChan = null; chSel = 0;
   buildBeat(); renderChanFx(); render(); renderFx();
 }
@@ -4721,6 +4734,7 @@ function buildMasterBus() {
   prev.connect(out);
   out.connect(ctx.destination);
   out.connect(recDest);
+  if (meterSplit) out.connect(meterSplit);   // the level meter reads the final mix, after mastering
   if (bpmAn) out.connect(bpmAn);
   masterBus = { out, fxs };
 }
@@ -5088,9 +5102,9 @@ document.querySelectorAll('input[type=range]').forEach(makeKnob);
 // ---------- Zoom: buttons on the toolbar, and Ctrl/Cmd + scroll wheel over the timeline ----------
 (function zoomControls() {
   // The Zoom dial in the top bar and Ctrl/Cmd + scroll both control zoom; the toolbar buttons were removed
-  const zoomSlider = $('zoom'); zoomSlider.max = 400;
+  const zoomSlider = $('zoom'); zoomSlider.max = 1500;
   function setZoom(v) {
-    px = Math.max(1, Math.min(400, v));
+    px = Math.max(1, Math.min(1500, v));
     zoomSlider.value = Math.round(px);
     render(); updateClock();
   }
@@ -5106,7 +5120,7 @@ document.querySelectorAll('input[type=range]').forEach(makeKnob);
 })();
 
 // ---------- Output level meter at the top of the DAW: left and right, green to yellow to red, with peak hold ----------
-let meterAns = null;
+let meterAns = null, meterSplit = null, meterSilence = null;
 (function masterMeter() {
   const bar = document.createElement('div');
   bar.id = 'masterMeter'; bar.className = 'mastermeter'; bar.title = 'How loud the mix is going out';
@@ -5145,7 +5159,8 @@ let meterAns = null;
       ch.hold.style.bottom = toPct(ch.peak) + '%';
       worst = Math.max(worst, ch.peak);
     });
-    readout.textContent = worst <= -100 ? 'Peak -inf dB' : 'Peak ' + worst.toFixed(1) + ' dB';
+    const level = Math.max(chans[0].disp, chans[1].disp);
+    readout.textContent = level <= -100 ? '-inf dB' : level.toFixed(1) + ' dB  peak ' + (worst <= -100 ? '-inf' : worst.toFixed(1));
     readout.classList.toggle('clip', worst >= -0.3);
   }
   requestAnimationFrame(frame);
@@ -5995,7 +6010,16 @@ function applyBeatPreset(b) {
       menu.append(action('Auto-tune', () => openAtWindow(take && !take.live ? take.id : null)));
       const hr = document.createElement('div'); hr.style.borderTop = '1px solid var(--line)'; hr.style.margin = '4px 0'; menu.append(hr);
     }
+    if (take) menu.append(action('Loop this take', () => { selClip = take.id; setLoop(take.start, take.start + take.dur, true); kitMsg('Looping ' + take.name + '. Press Play.'); }));
     menu.append(action('Add track layer', () => $('addTrack').click()));
+    menu.append(action('Undo', () => window.nlUndo()));
+    const snapOn = !!($('snap') && $('snap').checked);
+    menu.append(action('Snap to grid: ' + (snapOn ? 'on (turn off)' : 'off (turn on)'), () => {
+      const box = $('snap'); if (!box) return;
+      box.checked = !box.checked;
+      box.dispatchEvent(new Event('change'));
+      kitMsg('Snap to grid is ' + (box.checked ? 'on' : 'off') + '.');
+    }));
     menu.append(action('Split', () => $('splitBtn').click()));
     menu.append(action('Duplicate', () => $('dupTrack').click()));
     const takes = takesNow();
@@ -6405,6 +6429,162 @@ function autoTuneSel() { nlWhile(autoTuneNow); }
 nlBusyStart();
 window.addEventListener('load', () => setTimeout(nlBusyEnd, 300));
 setTimeout(nlBusyEnd, 900);
+
+// ---------- Loop: play one part of the song over and over ----------
+let loopOn = false, loopA = 0, loopB = 0;
+function setLoop(a, b, on) {
+  loopA = Math.max(0, Math.min(a, b)); loopB = Math.max(a, b);
+  loopOn = on && loopB > loopA;
+  const btn = $('loopBtn');
+  if (btn) { btn.setAttribute('aria-pressed', String(loopOn)); btn.textContent = loopOn ? 'Loop on' : 'Loop'; }
+  updateLoopRegion();
+}
+// The loop covers the selected take if there is one, otherwise the whole song
+function defaultLoopRange() {
+  const c = selClip ? findClip(selClip) : null;
+  if (c && !c.live) return [c.start, c.start + c.dur];
+  return [0, Math.max(clipsEnd(), 4)];
+}
+(function loopControls() {
+  const btn = mkBtn('Loop', 'loopToggle', false);
+  btn.id = 'loopBtn'; btn.setAttribute('aria-pressed', 'false');
+  btn.title = 'Loop: repeat the selected take, or the whole song if none is selected';
+  $('rewind').after(btn);
+  btn.addEventListener('click', () => {
+    if (loopOn) { setLoop(loopA, loopB, false); kitMsg('Loop off'); return; }
+    const [a, b] = defaultLoopRange();
+    setLoop(a, b, true);
+    kitMsg('Looping ' + a.toFixed(2) + 's to ' + b.toFixed(2) + 's. Press Play.');
+  });
+  // The shaded band on the timeline shows what is looping
+  const inner = $('inner');
+  if (getComputedStyle(inner).position === 'static') inner.style.position = 'relative';
+  const band = document.createElement('div');
+  band.id = 'loopRegion'; band.className = 'loopregion'; band.hidden = true;
+  inner.append(band);
+})();
+function updateLoopRegion() {
+  const band = $('loopRegion'); if (!band) return;
+  band.hidden = !loopOn;
+  if (!loopOn) return;
+  band.style.left = (HDR + loopA * px) + 'px';
+  band.style.width = ((loopB - loopA) * px) + 'px';
+}
+// The loop region also follows the timeline when it is redrawn
+(function loopFollowsRedraw() {
+  const place = placePlayhead;
+  placePlayhead = function () { place(); updateLoopRegion(); };
+})();
+
+// ---------- Follow the playhead, until the person scrolls the timeline themselves ----------
+(function followControl() {
+  const arr = $('arr');
+  arr.addEventListener('scroll', () => {
+    // A scroll the page made itself is ignored; any other scroll (wheel, bar, drag) stops the follow
+    if (playing && Math.abs(arr.scrollLeft - autoLeft) > 2) followOn = false;
+  });
+  arr.addEventListener('wheel', () => { if (playing) followOn = false; }, { passive: true });
+})();
+
+// ---------- Undo: takes back the last change to the project (timeline, takes, mixer, effects, notes) ----------
+(function undoHistory() {
+  const MAX = 60;
+  const undoStack = [];
+  let lastJson = null, lastRefs = null, restoring = false;
+  const bufIds = new WeakMap(); let nextBid = 1;
+  const bid = b => { if (!b) return 0; if (!bufIds.has(b)) bufIds.set(b, nextBid++); return bufIds.get(b); };
+  function snapshot() {
+    const refs = new Map();
+    const keep = b => { if (b && !refs.has(bid(b))) refs.set(bid(b), { buf: b, wave: null }); };
+    const tr = tracks.map(t => ({
+      name: t.name, vol: t.vol, pan: t.pan, mute: !!t.mute, solo: !!t.solo, color: t.color,
+      fx: (t.fx || []).map(f => ({ type: f.type, p: JSON.parse(JSON.stringify(f.p)) })),
+      clips: t.clips.map(c => {
+        keep(c.buf);
+        if (c.untuned) keep(c.untuned.buf);
+        return {
+          id: c.id, name: c.name, start: c.start, dur: c.dur, off: c.off || 0, live: !!c.live,
+          fadeIn: c.fadeIn || 0, fadeOut: c.fadeOut || 0, pitch: c.pitch || 0, vol: c.vol,
+          midi: !!c.midi, steps: c.steps, notes: c.notes ? JSON.parse(JSON.stringify(c.notes)) : undefined,
+          inst: c.midi ? VOICES.indexOf(c.inst) : undefined,
+          bid: bid(c.buf), wave: c.wave ? 1 : 0,
+          untuned: c.untuned ? { bid: bid(c.untuned.buf), off: c.untuned.off, dur: c.untuned.dur } : null
+        };
+      })
+    }));
+    const rack = VOICES.map(v => ({ name: v.name, vol: v.vol, notes: v.notes ? JSON.parse(JSON.stringify(v.notes)) : [] }));
+    return { json: JSON.stringify({ tr, rack }), refs };
+  }
+  function restore(snap) {
+    const d = JSON.parse(snap.json);
+    restoring = true;
+    try {
+      const find = id => { const r = snap.refs.get(id); return r ? r.buf : undefined; };
+      tracks.length = 0;
+      d.tr.forEach(t => {
+        const tk = { name: t.name, vol: t.vol, pan: t.pan, mute: t.mute, solo: t.solo, color: t.color, fx: t.fx, clips: [] };
+        t.clips.forEach(cd => {
+          const buf = find(cd.bid);
+          const c = { id: cd.id, name: cd.name, start: cd.start, dur: cd.dur, off: cd.off, live: cd.live,
+            fadeIn: cd.fadeIn, fadeOut: cd.fadeOut, pitch: cd.pitch, vol: cd.vol, midi: cd.midi, steps: cd.steps,
+            buf, wave: buf ? waveOf(buf) : null };
+          if (cd.notes !== undefined) c.notes = cd.notes;
+          if (cd.inst !== undefined && cd.inst >= 0) c.inst = VOICES[cd.inst];
+          if (cd.midi && !c.inst) c.inst = VOICES[0];
+          if (cd.midi) c.slot = null;
+          if (cd.untuned) c.untuned = { buf: find(cd.untuned.bid), off: cd.untuned.off, dur: cd.untuned.dur };
+          tk.clips.push(c);
+        });
+        tracks.push(tk);
+      });
+      d.rack.forEach((rv, i) => { if (VOICES[i]) { VOICES[i].vol = rv.vol; VOICES[i].notes = rv.notes; } });
+    } finally { restoring = false; }
+    lastJson = snap.json; lastRefs = snap.refs;
+    if (playing) play(pos);
+    render(); refreshBeat(); renderFx(); renderMixer();
+  }
+  function baseline() { const s = snapshot(); lastJson = s.json; lastRefs = s.refs; }
+  function commit() {
+    if (restoring || lastJson === null) return;
+    const s = snapshot();
+    if (s.json === lastJson) return;
+    undoStack.push({ json: lastJson, refs: lastRefs });
+    if (undoStack.length > MAX) undoStack.shift();
+    lastJson = s.json; lastRefs = s.refs;
+    updateUndo();
+  }
+  function undo() {
+    if (!undoStack.length) { kitMsg('Nothing to undo.'); return; }
+    const prev = undoStack.pop();
+    restore(prev);
+    updateUndo();
+    kitMsg('Undone.');
+  }
+  function updateUndo() {
+    const b = $('undoBtn'); if (!b) return;
+    b.disabled = undoStack.length === 0;
+    b.title = undoStack.length ? 'Undo the last change (Ctrl+Z)' : 'Nothing to undo';
+  }
+  // The starting state is recorded before the first thing the person does
+  document.addEventListener('pointerdown', () => { if (lastJson === null) baseline(); }, true);
+  document.addEventListener('keydown', e => { if (lastJson === null) baseline(); }, true);
+  // After each action, if something changed, that action becomes one undo step
+  const after = () => setTimeout(commit, 0);
+  document.addEventListener('pointerup', after, true);
+  document.addEventListener('keyup', after, true);
+  document.addEventListener('change', after, true);
+  const btn = mkBtn('Undo', 'undoBtn', false);
+  btn.id = 'undoBtn'; btn.disabled = true;
+  $('loopBtn').after(btn);
+  btn.addEventListener('click', undo);
+  document.addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.key.toLowerCase() !== 'z') return;
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    e.preventDefault(); undo();
+  });
+  window.nlUndo = undo;
+})();
 </script>
 </body>
 </html>
