@@ -187,6 +187,10 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;font:inherit;co
 *::-webkit-scrollbar-thumb{background:#6a4a9a;border-radius:8px;border:3px solid #120a1e}
 *::-webkit-scrollbar-thumb:hover{background:#b26bff}
 *::-webkit-scrollbar-corner{background:#120a1e}
+/* Lighter mode: no animated glows, no blur effects, no stars */
+html.lite *{transition:none !important;animation:none !important;text-shadow:none !important;backdrop-filter:none !important}
+html.lite #starfield{display:none}
+html.lite .lyricpoptele.glowing{animation:none !important}
 .eqfull{position:fixed;inset:0;z-index:9000;background:rgba(8,4,16,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:14px;box-sizing:border-box}
 .eqfullbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
 #eqFullCv{width:min(96vw,1200px);height:auto;max-height:70vh;border:1px solid var(--line);border-radius:10px;touch-action:none;cursor:crosshair;background:#120a1e}
@@ -4595,7 +4599,7 @@ function estimateBpm() {
   while (bpm > 180) bpm /= 2;
   return Math.round(bpm);
 }
-setInterval(sampleLoudness, 10);
+setInterval(() => { if (playing || rec) sampleLoudness(); }, 10);
 setInterval(() => {
   const el = $('bpmDetect');
   if (!el) return;
@@ -5142,6 +5146,7 @@ let meterAns = null, meterSplit = null, meterSilence = null;
   let last = performance.now();
   function frame(now) {
     requestAnimationFrame(frame);
+    if (document.hidden || !frameDue('meter')) return;
     const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now;
     let worst = -100;
     chans.forEach((ch, i) => {
@@ -5224,9 +5229,10 @@ let meterAns = null, meterSplit = null, meterSilence = null;
 })();
 // ---------- Stars that twinkle in and out across the whole screen ----------
 (function starfield() {
+  if (isLiteMode()) return;   // lighter mode: no animated stars
   const field = document.createElement('div');
   field.id = 'starfield'; field.setAttribute('aria-hidden', 'true');
-  for (let i = 0; i < 180; i++) {
+  for (let i = 0; i < 60; i++) {
     const st = document.createElement('i');
     const size = Math.random() < 0.7 ? 1 : 2;
     st.style.width = size + 'px'; st.style.height = size + 'px';
@@ -6288,7 +6294,7 @@ function detachCardTaps(st) {
 }
 function eqCardTick() {
   requestAnimationFrame(eqCardTick);
-  if (!ctx) return;
+  if (!ctx || document.hidden || !frameDue('eq')) return;
   // Stop the test noise of any card that is no longer on the page
   eqCardTests.forEach(t => { if (!t.owner.isConnected) { try { t.src.stop(); } catch (e) {} eqCardTests.delete(t); } });
   document.querySelectorAll('canvas.eqc').forEach(cv => {
@@ -6330,7 +6336,7 @@ let tapSilence = null;
 (function trackLevels() {
   function tick() {
     requestAnimationFrame(tick);
-    if (!ctx) return;
+    if (!ctx || document.hidden || !frameDue('tracks')) return;
     if (!tapSilence) { tapSilence = ctx.createGain(); tapSilence.gain.value = 0; tapSilence.connect(ctx.destination); }
     document.querySelectorAll('#lanes .lane').forEach(row => {
       const hdr = row.querySelector('.hdr'); if (!hdr) return;
@@ -6569,7 +6575,8 @@ function updateLoopRegion() {
   document.addEventListener('pointerdown', () => { if (lastJson === null) baseline(); }, true);
   document.addEventListener('keydown', e => { if (lastJson === null) baseline(); }, true);
   // After each action, if something changed, that action becomes one undo step
-  const after = () => setTimeout(commit, 0);
+  let commitTimer = 0;
+  const after = () => { clearTimeout(commitTimer); commitTimer = setTimeout(commit, isLiteMode() ? 250 : 80); };
   document.addEventListener('pointerup', after, true);
   document.addEventListener('keyup', after, true);
   document.addEventListener('change', after, true);
@@ -6584,6 +6591,40 @@ function updateLoopRegion() {
     e.preventDefault(); undo();
   });
   window.nlUndo = undo;
+})();
+
+// ---------- Lighter mode: less work for the computer, for phones, tablets, calls, and screen sharing ----------
+// On by default on touch screens, small screens, and computers with few processor cores. Can be changed in Settings.
+var liteMode = null;   // var: the star field, which runs earlier in the script, can already ask this
+function isLiteMode() {
+  if (liteMode !== null && liteMode !== undefined) return liteMode;
+  let saved = null;
+  try { saved = localStorage.getItem('nl-lite'); } catch (e) {}
+  if (saved === '1') liteMode = true;
+  else if (saved === '0') liteMode = false;
+  else liteMode = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || window.innerWidth < 800 || (navigator.hardwareConcurrency || 8) <= 4;
+  return liteMode;
+}
+function setLiteMode(on) {
+  liteMode = !!on;
+  document.documentElement.classList.toggle('lite', liteMode);
+  try { localStorage.setItem('nl-lite', liteMode ? '1' : '0'); } catch (e) {}
+  const b = $('liteBtn'); if (b) { b.textContent = 'Lighter mode: ' + (liteMode ? 'on' : 'off'); b.setAttribute('aria-pressed', String(liteMode)); }
+}
+// Ambient meters and displays refresh about 30 times a second normally, 12 in lighter mode
+const frameLast = {};
+function frameDue(name) {
+  const now = performance.now(), gap = isLiteMode() ? 1000 / 12 : 1000 / 30;
+  if (frameLast[name] && now - frameLast[name] < gap) return false;
+  frameLast[name] = now; return true;
+}
+(function liteControls() {
+  const b = mkBtn('Lighter mode: off', 'liteBtn', false);
+  b.id = 'liteBtn';
+  b.title = 'Uses less of the computer, phone, or tablet. Helpful on calls and screen sharing.';
+  b.addEventListener('click', () => setLiteMode(!isLiteMode()));
+  $('settingsPanel').append(b);
+  setLiteMode(isLiteMode());
 })();
 </script>
 </body>
