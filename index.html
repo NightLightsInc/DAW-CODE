@@ -184,8 +184,12 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;font:inherit;co
 .rollwin[hidden]{display:none}
 .rollwinbody{overflow:auto;padding:8px;min-height:320px}
 .rollwinbody .roll{margin:0}
-.loopregion{position:absolute;top:0;bottom:0;background:rgba(127,211,255,.12);border-left:2px solid #7fd3ff;border-right:2px solid #7fd3ff;pointer-events:none;z-index:1}
+.loopregion{position:absolute;top:0;bottom:0;background:rgba(127,211,255,.12);border-left:2px solid #7fd3ff;border-right:2px solid #7fd3ff;pointer-events:none;z-index:5}
 .loopregion[hidden]{display:none}
+.loophandle{position:absolute;top:0;bottom:0;width:10px;cursor:ew-resize;pointer-events:auto;background:rgba(127,211,255,.45);border-radius:3px}
+.loophandle-a{left:-5px}
+.loophandle-b{right:-5px}
+.loophandle:hover{background:rgba(127,211,255,.8)}
 #loopBtn[aria-pressed="true"]{outline:2px solid #7fd3ff}
 *{scrollbar-width:auto;scrollbar-color:#6a4a9a #120a1e}
 *::-webkit-scrollbar{width:16px;height:16px}
@@ -409,7 +413,7 @@ body:has(.side.collapsed) header,body:has(.side.collapsed) main{grid-column:1}
 .folder{margin-bottom:12px;border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;background:rgba(255,255,255,.02)}
 .folder summary{cursor:pointer;font-weight:600;padding:4px 0;list-style:none;display:flex;justify-content:space-between;align-items:center;color:#fff}
 .folder summary::-webkit-details-marker{display:none}
-.folder summary::after{content:"\25BE";color:var(--dim)}
+.folder summary::after{content:"\2715";color:var(--dim)}
 .folder:not([open]) summary::after{content:"\25B8"}
 .fitems{display:flex;flex-direction:column;gap:6px;margin-top:8px;font-size:13px;color:var(--dim)}
 main{grid-column:2;grid-row:2;min-width:0;min-height:0;overflow:auto;display:flex;flex-direction:column}
@@ -743,8 +747,9 @@ function waveOf(buf) {
   return { mn, mx };
 }
 function drawClip(c, cv, color = '#b26bff') {
-  const w = Math.max(4, Math.round(c.dur * px)), H = 104, mid = H / 2, S = mid * 0.95;
+  const wFull = Math.max(4, Math.round(c.dur * px)), w = Math.min(wFull, 6000), H = 104, mid = H / 2, S = mid * 0.95;
   cv.width = w; cv.height = H;
+  cv.style.width = wFull + 'px';   // full length on screen; the drawing itself stays within the browser's limit
   const g = cv.getContext('2d');
   const n = c.wave.mn.length; if (!n) return;
   const per = n / w;
@@ -1799,13 +1804,15 @@ function renderRoll() {
   for (let b = 0; b * 16 < c.steps; b++) { g.fillStyle = '#9b8bb8'; g.font = '10px sans-serif'; g.fillText('bar ' + (b + 1), KEY_W + b * 16 * CELL + 3, 10); }
   const base = tr ? tr.color : '#b26bff';
   c.notes.forEach(n => {
-    const x = KEY_W + n.s * CELL + 1, y = (ROLL_HI - n.p) * ROW_H + 1, w = n.len * CELL - 2, h = ROW_H - 3;
+    // Each note has a clear dark edge, so two halves of a cut note read as two notes
+    const x = KEY_W + n.s * CELL + 2, y = (ROLL_HI - n.p) * ROW_H + 1, w = n.len * CELL - 4, h = ROW_H - 3;
     if (inScale(((n.p % 12) + 12) % 12)) { g.globalAlpha = 1; g.fillStyle = base; g.fillRect(x, y, w, h); }
     else { g.globalAlpha = 0.45; g.fillStyle = base; g.fillRect(x, y, w, h); g.globalAlpha = 1; g.strokeStyle = '#ff5c6c'; g.lineWidth = 1; g.strokeRect(x + .5, y + .5, w - 1, h - 1); }
+    g.globalAlpha = 1; g.strokeStyle = '#120a1e'; g.lineWidth = 2; g.strokeRect(x, y, w, h);
   });
   g.globalAlpha = 1;
   g.lineWidth = 2; g.strokeStyle = '#ffffff';
-  c.notes.forEach(n => { if (rollSelNotes.has(n)) g.strokeRect(KEY_W + n.s * CELL + 1, (ROLL_HI - n.p) * ROW_H + 1, n.len * CELL - 2, ROW_H - 3); });
+  c.notes.forEach(n => { if (rollSelNotes.has(n)) g.strokeRect(KEY_W + n.s * CELL + 2, (ROLL_HI - n.p) * ROW_H + 1, n.len * CELL - 4, ROW_H - 3); });
   if (rollDrag && rollDrag.mode === 'marquee' && rollDrag.moved) { g.strokeStyle = '#7fd3ff'; g.strokeRect(Math.min(rollDrag.x0, rollDrag.x1), Math.min(rollDrag.y0, rollDrag.y1), Math.abs(rollDrag.x1 - rollDrag.x0), Math.abs(rollDrag.y1 - rollDrag.y0)); }
   drawLanes(c);
 }
@@ -1831,7 +1838,10 @@ $('roll').addEventListener('pointerdown', e => {
   const q = rollPos(e);
   if (q.s < 0 || q.s >= c.steps || q.p < ROLL_LO || q.p > ROLL_HI) return;
   const n = rollNoteAt(c, q.s, q.p);
-  if (rollCutMode && n) { cutNoteAt(c, n, q.s); afterRollEdit(); return; }
+  if (rollCutMode && n) {
+    if (n.len < 2) { kitMsg('That note is too short to cut in half.'); return; }
+    cutNoteAt(c, n, n.s + Math.floor(n.len / 2)); afterRollEdit(); kitMsg('Note cut in half.'); return;
+  }
   if (!n && rollPick !== null) {
     c.notes.push({ s: q.s, len: 1, p: rollPick });
     afterRollEdit(); playPreview(rollPick); return;
@@ -6558,6 +6568,41 @@ function defaultLoopRange() {
   const band = document.createElement('div');
   band.id = 'loopRegion'; band.className = 'loopregion'; band.hidden = true;
   inner.append(band);
+  // Two handles on the loop edges: drag either one to make the loop longer or shorter
+  const hA = document.createElement('div'), hB = document.createElement('div');
+  hA.className = 'loophandle loophandle-a'; hB.className = 'loophandle loophandle-b';
+  hA.title = 'Drag to move the start of the loop'; hB.title = 'Drag to move the end of the loop';
+  band.append(hA, hB);
+  let ld = null;
+  const timeAt = clientX => {
+    const arr = $('arr'), r = arr.getBoundingClientRect();
+    let t = Math.max(0, (clientX - r.left + arr.scrollLeft - HDR) / px);
+    if ($('snap') && $('snap').checked) { const g = gridSec(); t = Math.round(t / g) * g; }
+    return t;
+  };
+  [[hA, 'a'], [hB, 'b']].forEach(([h, side]) => {
+    h.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.stopPropagation(); e.preventDefault();   // dragging a loop edge does not pan or move anything else
+      ld = { side, id: e.pointerId };
+      h.setPointerCapture(e.pointerId);
+    });
+  });
+  const minLoop = 0.05;
+  window.addEventListener('pointermove', e => {
+    if (!ld || e.pointerId !== ld.id) return;
+    const t = timeAt(e.clientX);
+    if (ld.side === 'a') loopA = Math.max(0, Math.min(t, loopB - minLoop));
+    else loopB = Math.max(loopA + minLoop, t);
+    updateLoopRegion();
+  });
+  const endLoopDrag = e => {
+    if (!ld || e.pointerId !== ld.id) return;
+    ld = null;
+    kitMsg('Loop: ' + loopA.toFixed(2) + 's to ' + loopB.toFixed(2) + 's.');
+  };
+  window.addEventListener('pointerup', endLoopDrag);
+  window.addEventListener('pointercancel', endLoopDrag);
 })();
 function updateLoopRegion() {
   const band = $('loopRegion'); if (!band) return;
