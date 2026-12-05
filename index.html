@@ -199,6 +199,9 @@ html.lite #starfield{display:none}
 html.lite .lyricpoptele.glowing{animation:none !important}
 /* The instrument in the roll glows; picking another one releases this one */
 .rollchip[aria-pressed="true"]{outline:2px solid #c8a4ff;background:#3a2358;box-shadow:0 0 12px rgba(200,164,255,.9);color:#fff}
+/* Tips never block the controls underneath them; only their own buttons can be clicked */
+.bpointer,.beginnerstart,.settingscallout{pointer-events:none}
+.bpointer .scx,.beginnerstart .bsx,.settingscallout .scx,.beginnerstart button{pointer-events:auto}
 .eqfull{position:fixed;inset:0;z-index:9000;background:rgba(8,4,16,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:14px;box-sizing:border-box}
 .eqfullbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
 #eqFullCv{width:min(96vw,1200px);height:auto;max-height:70vh;border:1px solid var(--line);border-radius:10px;touch-action:none;cursor:crosshair;background:#120a1e}
@@ -337,15 +340,16 @@ footer{display:none}
 .knob-rot{position:absolute;inset:0;border-radius:50%}
 .knob-rot::after{content:'';position:absolute;left:50%;top:3px;width:3px;height:9px;margin-left:-1.5px;border-radius:2px;background:#fff;box-shadow:0 0 6px var(--lamp)}
 .knob:hover{filter:brightness(1.12)}
-.mastermeter{display:flex;align-items:center;gap:6px;padding:3px 8px;margin:0;border-radius:12px;background:var(--well);border:1px solid var(--line);width:max-content}
+.mastermeter{display:flex;align-items:center;gap:6px;padding:3px 8px;margin:0;border-radius:12px;background:var(--well);border:1px solid var(--line);width:228px;min-width:228px;max-width:228px;box-sizing:border-box;flex:none;overflow:hidden}
 .mmbars{display:flex;gap:3px;height:44px;align-items:stretch}
 .mmwrap{position:relative;width:7px;height:44px;border-radius:3px;overflow:hidden;background:linear-gradient(to top,#3ddc84 0%,#3ddc84 72%,#ffd60a 84%,#ff9f1a 92%,#ff3b3b 98%,#ff3b3b 100%);box-shadow:inset 0 1px 2px rgba(0,0,0,.6)}
 .mmmask{position:absolute;left:0;right:0;top:0;height:100%;background:#0a0712}
 .tlevel{position:relative;width:100%;max-width:90px;height:6px;border-radius:4px;background:#0a0712;overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.6);margin-top:2px}
 .tlfill{position:absolute;left:0;top:0;bottom:0;width:0%;border-radius:4px;background:linear-gradient(to right,#3ddc84 0%,#3ddc84 72%,#ffd60a 86%,#ff9f1a 93%,#ff3b3b 100%)}
 .mmhold{position:absolute;left:0;right:0;height:2px;background:#ffffff;opacity:.9}
-.mmdb{min-width:0;font-size:11px;font-variant-numeric:tabular-nums}
+.mmdb{display:inline-block;width:150px;min-width:150px;max-width:150px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:11px;font-variant-numeric:tabular-nums;text-align:left}
 .mmdb.clip{color:#ff3b3b;font-weight:700}
+.mmwrap.over{outline:2px solid #ff3b3b;outline-offset:1px}
 .micbar{display:flex;align-items:center;gap:8px;margin-right:auto;padding:4px 10px;border-radius:999px;background:var(--well);border:1px solid var(--line)}
 .micbar .meter{width:140px;height:8px;border-radius:6px;background:#0a0712;overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.6)}
 .micbar .fill{height:100%;width:0%;background:var(--cyan);border-radius:6px;transition:width .05s linear}
@@ -1625,14 +1629,13 @@ function rollChoose(r) {
     c.inst = VOICES[r];            // the same instrument row, so saving and opening keep the link
     c.slot = curSlots()[r];
     c.name = VOICES[r].name;
-  } else if (rollChan !== null && VOICES[rollChan] && rollChan !== r) {
-    // Opened from a rack row: that row takes the chosen sound, keeping its own pattern and steps
-    const dst = VOICES[rollChan], src = VOICES[r];
-    Object.keys(dst).forEach(k => { if (!['notes', 'steps', 'pat', 'vol'].includes(k)) delete dst[k]; });
-    Object.keys(src).forEach(k => { if (!['notes', 'steps', 'pat', 'vol'].includes(k)) dst[k] = src[k] && typeof src[k] === 'object' ? JSON.parse(JSON.stringify(src[k])) : src[k]; });
+  } else {
+    // Switch the roll to the chosen instrument. Other rack rows keep their own sound.
+    rollChan = r; selClip = null;
   }
   afterRollEdit();
   renderRoll();
+  markRollSelection();
   kitMsg('Piano roll instrument: ' + VOICES[r].name + '.');
   playPreview(60);
 }
@@ -5198,7 +5201,7 @@ let meterAns = null, meterSplit = null, meterSilence = null;
   $('folderBar').insertBefore(bar, $('folderBar').firstChild); // top of the DAW, where the mic meter was
   const toPct = db => Math.max(0, Math.min(100, (db + 60) / 60 * 100));
   const bufs = [new Float32Array(1024), new Float32Array(1024)];
-  let last = performance.now();
+  let last = performance.now(), clipHold = 0;
   function frame(now) {
     requestAnimationFrame(frame);
     if (document.hidden || !frameDue('meter')) return;
@@ -5220,8 +5223,12 @@ let meterAns = null, meterSplit = null, meterSilence = null;
       worst = Math.max(worst, ch.peak);
     });
     const level = Math.max(chans[0].disp, chans[1].disp);
-    readout.textContent = level <= -100 ? '-inf dB' : level.toFixed(1) + ' dB  peak ' + (worst <= -100 ? '-inf' : worst.toFixed(1));
-    readout.classList.toggle('clip', worst >= -0.3);
+    const shownNow = Math.max(-60, Math.min(12, level)), shownPeak = Math.max(-60, Math.min(12, worst));
+    const txt = level <= -100 ? '-inf dB' : (level > 0 ? 'CLIP ' : '') + shownNow.toFixed(1) + ' dB  pk ' + (worst <= -100 ? '-inf' : shownPeak.toFixed(1));
+    if (readout.textContent !== txt) readout.textContent = txt;
+    if (worst >= -0.3) clipHold = now + 2000;     // hold the red warning for two seconds so it can be seen
+    readout.classList.toggle('clip', now < clipHold);
+    chans.forEach(ch => ch.w.classList.toggle('over', now < clipHold));
   }
   requestAnimationFrame(frame);
 })();
@@ -5680,7 +5687,7 @@ $('beat').addEventListener('click', e => {
   function tipFor(e) {
     const d = describe(e.target);
     const key = tipIdOf(e.target) || d[0];
-    if (dismissedTips.has(key)) return;
+    if (dismissedTips.has(key)) { pop.hidden = true; return; }   // closed for good: no tip for this control
     window.nlShowAt(key);
     showAt(e.clientX, e.clientY, d[0], d[1], d[2] || detailFor(e.target));
   }
@@ -5839,7 +5846,7 @@ function applyBeatPreset(b) {
   box.append(x, txt);
   document.body.append(box);
   let dismissed = false;
-  x.addEventListener('click', () => { box.hidden = true; dismissed = true; });
+  x.addEventListener('click', () => { box.hidden = true; dismissed = true; try { localStorage.setItem('nl-fs-tip-off', '1'); } catch (e) {} });
   const place = () => {
     const r = $('settingsBtn').getBoundingClientRect();
     const w = box.offsetWidth || 260;
@@ -5848,10 +5855,12 @@ function applyBeatPreset(b) {
     box.style.top = (r.bottom + 12) + 'px';
     box.style.setProperty('--arrowX', Math.max(12, Math.min(r.left + r.width / 2 - left, w - 12)) + 'px');
   };
+  // Shows on its own until the person closes it; closing it is remembered on the device
   const sync = () => {
-    const on = document.body.classList.contains('beginner');
-    if (!on) { box.hidden = true; dismissed = false; return; }
-    if (!dismissed) { box.hidden = false; place(); }
+    let gone = false;
+    try { gone = localStorage.getItem('nl-fs-tip-off') === '1'; } catch (e) {}
+    if (gone || dismissed) { box.hidden = true; return; }
+    box.hidden = false; place();
   };
   new MutationObserver(sync).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   window.addEventListener('resize', () => { if (!box.hidden) place(); });
@@ -5870,6 +5879,7 @@ function applyBeatPreset(b) {
             t0: (arr.scrollLeft + (e.clientX - rect0.left) - HDR) / px };
   });
   window.addEventListener('pointermove', e => {
+    if (window.nlPinchOn) return;   // two fingers are zooming, not panning
     if (!pan || e.pointerId !== pan.id) return;
     const dx = e.clientX - pan.x0, dy = e.clientY - pan.y0;
     if (!pan.mode) {
@@ -6789,6 +6799,21 @@ document.addEventListener('keydown', e => {
     const items = [];
     items.push([playing ? 'Pause' : 'Play', () => togglePlay()]);
     items.push('-');
+    const cq = rollClipNow(), qPos = rollPos(e);
+    const hitNote = cq && cq.notes ? rollNoteAt(cq, qPos.s, qPos.p) : null;
+    if (hitNote) {
+      items.push(['Cut this note in half', () => {
+        if (hitNote.len < 2) { kitMsg('That note is too short to cut in half.'); return; }
+        cutNoteAt(cq, hitNote, hitNote.s + Math.floor(hitNote.len / 2));
+        afterRollEdit(); kitMsg('Note cut in half.');
+      }]);
+    }
+    items.push([(rollCutMode ? '✓ ' : '') + 'Cut notes mode (click a note to cut it)', () => {
+      rollCutMode = !rollCutMode;
+      const b = document.querySelector('button[data-act="rollCut"]'); if (b) b.setAttribute('aria-pressed', String(rollCutMode));
+      kitMsg(rollCutMode ? 'Cut mode on: click a note on the grid to cut it.' : 'Cut mode off.');
+    }]);
+    items.push('-');
     const cur = rollClipNow();
     const curName = cur ? ((cur.midi && selClip) ? cur.inst && cur.inst.name : cur.name) : null;
     VOICES.slice(0, 20).forEach((v, r) => {
@@ -6818,6 +6843,41 @@ function tipIdOf(el) {
     kitMsg('All beginner tips will show again.');
   });
   $('settingsPanel').append(b);
+})();
+
+// ---------- Two fingers zoom the timeline in and out ----------
+(function pinchZoom() {
+  const arr = $('arr');
+  arr.style.touchAction = 'none';   // the touch screen sends finger movement to the timeline, not the page
+  const touches = new Map();
+  let pinch = null;
+  const dist = () => { const v = [...touches.values()]; return Math.hypot(v[0].x - v[1].x, v[0].y - v[1].y); };
+  const mid = () => { const v = [...touches.values()]; return { x: (v[0].x + v[1].x) / 2, y: (v[0].y + v[1].y) / 2 }; };
+  arr.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'touch') return;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (touches.size === 2) {
+      const m = mid(), rect = arr.getBoundingClientRect();
+      pinch = { d0: Math.max(10, dist()), z0: px, t0: (arr.scrollLeft + (m.x - rect.left) - HDR) / px };
+      window.nlPinchOn = true;
+    }
+  }, true);
+  window.addEventListener('pointermove', e => {
+    if (!touches.has(e.pointerId)) return;
+    touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (!pinch || touches.size !== 2) return;
+    const z = Math.max(1, Math.min(6000, pinch.z0 * dist() / pinch.d0));
+    const zs = $('zoom'); zs.value = Math.round(z); zs.dispatchEvent(new Event('input'));
+    const m = mid(), rect = arr.getBoundingClientRect();
+    arr.scrollLeft = Math.max(0, HDR + pinch.t0 * px - (m.x - rect.left));
+  });
+  const release = e => {
+    if (!touches.has(e.pointerId)) return;
+    touches.delete(e.pointerId);
+    if (touches.size < 2) { pinch = null; window.nlPinchOn = false; }
+  };
+  window.addEventListener('pointerup', release);
+  window.addEventListener('pointercancel', release);
 })();
 </script>
 </body>
