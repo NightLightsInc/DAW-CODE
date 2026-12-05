@@ -160,6 +160,12 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;font:inherit;co
 .rollinstchips{display:flex;gap:4px;overflow-x:auto;max-width:100%;padding-bottom:2px}
 .rollchip{flex:0 0 auto;font-size:12px;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--well,#120a1e);color:var(--text);cursor:pointer;white-space:nowrap}
 .rollchip[aria-pressed="true"]{outline:2px solid #c8a4ff}
+.rolllib{width:100%;margin-top:4px}
+.rolllib summary{cursor:pointer;color:var(--dim);font-size:12px;padding:4px 0}
+#rollSearch{width:100%;margin:6px 0;padding:6px 8px;border-radius:8px;border:1px solid var(--line);background:var(--well);color:var(--text)}
+#rollLibList{display:flex;flex-wrap:wrap;gap:4px;max-height:220px;overflow:auto;padding:6px;border:1px solid var(--line);border-radius:8px}
+.rolllibhead{width:100%;font-size:11px;color:var(--dim);margin-top:4px}
+#rollLibList .rollchip[hidden]{display:none}
 .fxwin{position:fixed;z-index:8650;width:340px;max-height:70vh;display:flex;flex-direction:column;background:rgba(14,8,26,.98);border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.55);color:var(--text);overflow:hidden}
 .fxwin[hidden]{display:none}
 .fxwinhead{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line);cursor:move;user-select:none;touch-action:none}
@@ -191,6 +197,8 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;font:inherit;co
 html.lite *{transition:none !important;animation:none !important;text-shadow:none !important;backdrop-filter:none !important}
 html.lite #starfield{display:none}
 html.lite .lyricpoptele.glowing{animation:none !important}
+/* The instrument in the roll glows; picking another one releases this one */
+.rollchip[aria-pressed="true"]{outline:2px solid #c8a4ff;background:#3a2358;box-shadow:0 0 12px rgba(200,164,255,.9);color:#fff}
 .eqfull{position:fixed;inset:0;z-index:9000;background:rgba(8,4,16,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:14px;box-sizing:border-box}
 .eqfullbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
 #eqFullCv{width:min(96vw,1200px);height:auto;max-height:70vh;border:1px solid var(--line);border-radius:10px;touch-action:none;cursor:crosshair;background:#120a1e}
@@ -456,7 +464,7 @@ main{grid-column:2;grid-row:2;min-width:0;min-height:0;overflow:auto;display:fle
     <output id="clock">0:00.0</output>
     <span id="bpmDetect" class="bpmdetect" title="Tempo of the audio playing right now">BPM --</span>
     <label class="ctl">Tempo <input id="bpm" type="range" min="10" max="300" value="96"><output id="bpmOut">96</output></label>
-    <label class="ctl">Zoom <input id="zoom" type="range" min="1" max="1500" value="80"></label>
+    <label class="ctl">Zoom <input id="zoom" type="range" min="1" max="6000" value="80"></label>
     <label class="ctl">Master <input id="master" type="range" min="0" max="1" step="0.01" value="0.8"></label>
     <label class="ctl"><input id="snap" type="checkbox" checked> Snap to beat</label>
     <button id="addTrack">Add track</button>
@@ -855,7 +863,12 @@ function scheduleClips(from, when) {
 function stopSrc() { srcs.forEach(s => { try { s.stop(); } catch (e) {} }); srcs = []; if (playBus) { playBus.disconnect(); playBus = null; } playNodes.forEach(n => n.disconnect()); playNodes = []; }
 function beatTick() {
   if (playing && midiWin && midiWin.upto < curPos() + 10) scheduleMidiWin(curPos() + 16);
-  while (nextBeat < ctx.currentTime + 0.1) {
+  if (playing) {
+    // Also checked here, because the page's frames can pause while the page is in the background
+    if (loopOn && loopB > loopA && curPos() >= loopB) play(loopA);
+    else if (clipsEnd() > 0 && !rec && !mixRec && curPos() > clipsEnd() + 0.5) play(0);
+  }
+  while (nextBeat < ctx.currentTime + 0.35) {
     fireBeat(beatK % loopLen(), nextBeat);
     if (metroOn && beatK % 4 === 0) metroClick(nextBeat, beatK % 16 === 0);
     beatK++; nextBeat += sd();
@@ -863,6 +876,9 @@ function beatTick() {
   timer = setTimeout(beatTick, 25);
 }
 let followOn = true, autoLeft = 0;
+document.addEventListener('visibilitychange', () => {
+  if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+});
 function play(from) {
   followOn = false; autoLeft = $('arr').scrollLeft;   // playback never moves the screen; you scroll it yourself
   init(); stopSrc();
@@ -1625,29 +1641,25 @@ function rollChoose(r) {
   if (!wrap) return;
   const strip = document.createElement('div');
   strip.id = 'rollInstStrip'; strip.className = 'rollinststrip'; strip.hidden = true;
-  const lab = document.createElement('span'); lab.className = 'ctl'; lab.textContent = 'Instrument:';
+  const lab = document.createElement('span'); lab.className = 'ctl'; lab.textContent = 'In the roll:';
   const chips = document.createElement('div'); chips.id = 'rollInstChips'; chips.className = 'rollinstchips';
-  const lib = document.createElement('select'); lib.id = 'rollLib'; lib.setAttribute('aria-label', 'Add an instrument from the library');
-  strip.append(lab, chips, lib);
+  // Every instrument the page has, one click to put it in the piano roll
+  const box = document.createElement('details'); box.id = 'rollLibBox'; box.className = 'rolllib';
+  const sum = document.createElement('summary'); sum.textContent = 'All instruments: click one to put it in the piano roll';
+  const search = document.createElement('input'); search.id = 'rollSearch'; search.type = 'search';
+  search.placeholder = 'Search instruments...'; search.setAttribute('aria-label', 'Search instruments');
+  const list = document.createElement('div'); list.id = 'rollLibList';
+  box.append(sum, search, list);
+  strip.append(lab, chips, box);
   wrap.parentNode.insertBefore(strip, wrap);
-  lib.addEventListener('change', () => {
-    const v = lib.value; lib.value = '';
-    if (!v) return;
-    const [k, key] = [v.slice(0, 1), v.slice(2)];
-    if (k === 'p') addInstrument(key);
-    else if (k === 'd') addDrum(+key);
-    else if (k === 'g') addGuitar(+key);
-    const nr = VOICES.length - 1, c = rollClipNow();
-    if (c && c.midi && selClip) rollChoose(nr);      // a take is open: the take takes the new sound
-    else { rollChan = nr; selClip = null; render(); renderRoll(); showRollFolder(); kitMsg(VOICES[nr].name + ' added to the rack and loaded in the piano roll.'); playPreview(60); }
+  search.addEventListener('input', () => filterRollLib(search.value));
+  list.addEventListener('click', e => {
+    const b = e.target.closest('button[data-v]'); if (b) loadLibraryItem(b.dataset.v);
   });
-  lib.append(new Option('Add from library...', ''));
 })();
-// Library: every synth preset, drum, and guitar, added to the rack when chosen (filled the first time the roll opens)
+// The full list of instruments, built the first time it is needed
 function fillRollLibrary() {
-  const lib = $('rollLib');
-  if (!lib || lib.options.length > 1) return;
-  // The lists are read first, so nothing is added until all of them are ready
+  const list = $('rollLibList'); if (!list || list.childElementCount) return;
   let groups;
   try {
     groups = [['Synths', Object.keys(PRESETS).map(n => ['p:' + n, n])],
@@ -1655,14 +1667,53 @@ function fillRollLibrary() {
               ['Guitars', GUITARS.map((g, i) => ['g:' + i, g.name])]];
   } catch (err) { return; }
   groups.forEach(([label, items]) => {
-    const og = document.createElement('optgroup'); og.label = label;
-    items.forEach(([v, n]) => og.append(new Option(n, v)));
-    lib.append(og);
+    const h = document.createElement('div'); h.className = 'rolllibhead'; h.textContent = label + ' (' + items.length + ')';
+    list.append(h);
+    items.forEach(([v, n]) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'rollchip';
+      b.dataset.v = v; b.textContent = n; list.append(b);
+    });
   });
-  lib.options[0].textContent = 'Add from library (' + groups.reduce((n, g) => n + g[1].length, 0) + ' instruments)';
+}
+function filterRollLib(q) {
+  const t = q.trim().toLowerCase();
+  const list = $('rollLibList'); if (!list) return;
+  list.querySelectorAll('button[data-v]').forEach(b => { b.hidden = !!t && !b.textContent.toLowerCase().includes(t); });
+}
+// Puts a library instrument in the roll: reuses the rack row if it is already there, otherwise adds it
+function loadLibraryItem(v) {
+  const k = v.slice(0, 1), key = v.slice(2);
+  let idx = -1;
+  if (k === 'p') idx = VOICES.findIndex(x => x.kind === 'synth' && x.name === key);
+  else if (k === 'd') { const dn = DRUMS[+key] && DRUMS[+key].name; idx = VOICES.findIndex(x => x.name === dn && x.kind !== 'synth' && x.kind !== 'guitar'); }
+  else if (k === 'g') { const gn = GUITARS[+key] && GUITARS[+key].name; idx = VOICES.findIndex(x => x.name === gn && x.kind === 'guitar'); }
+  if (idx < 0) {
+    if (k === 'p') addInstrument(key); else if (k === 'd') addDrum(+key); else addGuitar(+key);
+    idx = VOICES.length - 1;
+    buildBeat();
+  }
+  const c = rollClipNow();
+  if (c && c.midi && selClip) rollChoose(idx);          // a take is open: the take takes the sound
+  else {
+    rollChan = idx; selClip = null; render(); renderRoll(); showRollFolder(); markRollSelection();
+    kitMsg(VOICES[idx].name + ' is in the piano roll. Click the grid to write notes.');
+    playPreview(60);
+  }
 }
 function kindLabel(v) { return v.kind === 'synth' ? 'Synth' : v.kind === 'guitar' ? 'Guitar' : v.kind ? 'Drum' : 'Instrument'; }
 // Shows every rack instrument as a button above the roll; the one in use is highlighted
+// The instrument now in the roll is the one that glows; every other button is released
+function markRollSelection() {
+  const c = rollClipNow();
+  const cur = c ? ((c.midi && selClip) ? c.inst : VOICES[rollChan]) : null;
+  const name = cur ? cur.name : null;
+  document.querySelectorAll('#rollLibList button[data-v]').forEach(b => {
+    b.setAttribute('aria-pressed', String(!!name && b.textContent === name));
+  });
+  document.querySelectorAll('#rollInstChips button').forEach(b => {
+    b.setAttribute('aria-pressed', String(!!name && b.textContent === name));
+  });
+}
 function fillRollInst(c) {
   const strip = $('rollInstStrip'), chips = $('rollInstChips');
   if (!strip || !chips) return;
@@ -1678,6 +1729,7 @@ function fillRollInst(c) {
     b.addEventListener('click', () => rollChoose(r));
     chips.append(b);
   });
+  markRollSelection();
 }
 (function rollKeyboard() {
   const wrap = document.querySelector('.rollWrap');
@@ -2713,7 +2765,7 @@ $('lanes').addEventListener('pointerdown', e => {
       return;
     }
   }
-  drag = { c, el, ti, x0: e.clientX, s0: c.start, moved: false };
+  drag = { c, el, ti, x0: e.clientX, y0: e.clientY, s0: c.start, moved: false };
   if (clipSet.has(c.id)) drag.group = tracks.flatMap(t => t.clips.filter(o => clipSet.has(o.id) && !o.live)).map(o => ({ clip: o, s0: o.start }));
   el.setPointerCapture(e.pointerId);
 });
@@ -2735,8 +2787,9 @@ document.addEventListener('pointermove', e => {
     drag.moved = true;
     return;
   }
-  const dx = (e.clientX - drag.x0) / px;
-  if (!drag.moved && Math.abs(dx * px) < 4) return;
+  const dx = (e.clientX - drag.x0) / px, dy = e.clientY - drag.y0;
+  // A press and drag, up or down or sideways, is a move; a plain click never moves a take
+  if (!drag.moved && Math.hypot(dx * px, dy) < 4) return;
   drag.moved = true;
   let s = Math.max(0, drag.s0 + dx);
   if ($('snap').checked) { const g = gridSec(); s = Math.round(s / g) * g; }
@@ -4902,6 +4955,7 @@ $('lanes').addEventListener('drop', async e => {
 // ---------- Timelapse: record this tab (picture and sound) until you press Stop, then save it to your device ----------
 let tlRec = null, tlStream = null, tlChunks = [];
 function setTimelapse(on) {
+  document.documentElement.classList.toggle('lite', on || isLiteMode());
   const b = $('tlBtn');
   b.textContent = on ? 'Stop timelapse' : 'Record timelapse';
   b.setAttribute('aria-pressed', String(on));
@@ -5106,15 +5160,16 @@ document.querySelectorAll('input[type=range]').forEach(makeKnob);
 // ---------- Zoom: buttons on the toolbar, and Ctrl/Cmd + scroll wheel over the timeline ----------
 (function zoomControls() {
   // The Zoom dial in the top bar and Ctrl/Cmd + scroll both control zoom; the toolbar buttons were removed
-  const zoomSlider = $('zoom'); zoomSlider.max = 1500;
+  const zoomSlider = $('zoom'); zoomSlider.max = 6000;
   function setZoom(v) {
-    px = Math.max(1, Math.min(1500, v));
+    px = Math.max(1, Math.min(6000, v));
     zoomSlider.value = Math.round(px);
     render(); updateClock();
   }
   const arr = $('arr');
   arr.addEventListener('wheel', e => {
-    if (e.shiftKey) return; // Shift + wheel scrolls the timeline sideways
+    // Plain wheel scrolls up and down, Shift + wheel scrolls sideways; Ctrl/Cmd + wheel zooms
+    if (!(e.ctrlKey || e.metaKey)) return;
     e.preventDefault();
     const rect = arr.getBoundingClientRect(), mx = e.clientX - rect.left;
     const timeUnderMouse = (arr.scrollLeft + mx - HDR) / px;
@@ -5430,9 +5485,12 @@ $('beat').addEventListener('click', e => {
   const got = mkBtn('Got it', 'beginnerClose', false); got.className = 'bgot';
   pop.append(x, h, p, got);
   document.body.append(pop);
-  const hide = () => { pop.hidden = true; };
+  // A tip the person closes stays closed for that control, and is remembered on this device
+  let tipKeyNow = null;
+  const hide = () => { pop.hidden = true; if (tipKeyNow) { dismissedTips.add(tipKeyNow); saveTips(); tipKeyNow = null; } };
   x.addEventListener('click', hide);
   got.addEventListener('click', hide);
+  window.nlShowAt = (key) => { tipKeyNow = key; };
   document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); });
 
   const HOW = {
@@ -5618,19 +5676,25 @@ $('beat').addEventListener('click', e => {
     if (!on) hide();
   });
   let lastHover = null;
+  // Shows the tip for an element, unless the person already closed that tip
+  function tipFor(e) {
+    const d = describe(e.target);
+    const key = tipIdOf(e.target) || d[0];
+    if (dismissedTips.has(key)) return;
+    window.nlShowAt(key);
+    showAt(e.clientX, e.clientY, d[0], d[1], d[2] || detailFor(e.target));
+  }
   document.addEventListener('mouseover', e => {
     if (!on || e.target.closest('#beginnerBtn, #beginnerPop')) return;
     if (e.target === lastHover) return;
     lastHover = e.target;
-    const d = describe(e.target);
-    showAt(e.clientX, e.clientY, d[0], d[1], d[2] || detailFor(e.target));
+    tipFor(e);
   }, true);
   document.addEventListener('click', e => {
     if (!on) return;
     if (e.target.closest('#beginnerBtn, #beginnerPop')) return;
     // Show the explanation, but let the click do its normal job
-    const d = describe(e.target);
-    showAt(e.clientX, e.clientY, d[0], d[1], d[2] || detailFor(e.target));
+    tipFor(e);
   }, true);
 })();
 // ---------- 100 beat presets: complete original beats, two minutes long, placed on new tracks ----------
@@ -5801,13 +5865,28 @@ function applyBeatPreset(b) {
     if (e.button !== 0) return;
     // Anything you can use (clips, buttons, boxes, track names) keeps its own behaviour
     if (e.target.closest('.clip, button, input, select, textarea, label, .nm, .clipdel, .clipdup')) return;
-    pan = { x0: e.clientX, s0: arr.scrollLeft, id: e.pointerId, moved: false };
+    const rect0 = arr.getBoundingClientRect();
+    pan = { x0: e.clientX, y0: e.clientY, s0: arr.scrollLeft, z0: px, id: e.pointerId, moved: false, mode: null,
+            t0: (arr.scrollLeft + (e.clientX - rect0.left) - HDR) / px };
   });
   window.addEventListener('pointermove', e => {
     if (!pan || e.pointerId !== pan.id) return;
-    const dx = e.clientX - pan.x0;
-    if (!pan.moved && Math.abs(dx) < 4) return;
+    const dx = e.clientX - pan.x0, dy = e.clientY - pan.y0;
+    if (!pan.mode) {
+      if (Math.hypot(dx, dy) < 6) return;
+      // Mostly up or down: zoom. Mostly sideways: pan, as before
+      pan.mode = Math.abs(dy) > Math.abs(dx) ? 'zoom' : 'pan';
+    }
     if (!pan.moved) { pan.moved = true; arr.classList.add('panning'); }
+    if (pan.mode === 'zoom') {
+      // Pushing up zooms in, pulling down zooms out; the spot under the start of the drag stays put
+      const z = Math.max(1, Math.min(6000, pan.z0 * Math.exp(-dy / 120)));
+      const zs = $('zoom');
+      zs.value = Math.round(z); zs.dispatchEvent(new Event('input'));
+      const mx = e.clientX - arr.getBoundingClientRect().left;
+      arr.scrollLeft = Math.max(0, HDR + pan.t0 * px - mx);
+      return;
+    }
     arr.scrollLeft = Math.max(0, pan.s0 - dx);
   });
   const end = e => {
@@ -6014,6 +6093,7 @@ function applyBeatPreset(b) {
     if (laneIdx !== null && laneIdx !== undefined && tracks[laneIdx]) {
       menu.append(action('Effects on ' + tracks[laneIdx].name, () => openTrackEffects(laneIdx)));
       menu.append(action('Auto-tune', () => openAtWindow(take && !take.live ? take.id : null)));
+      menu.append(action('Piano roll', () => { if (take && take.midi) selClip = take.id; render(); showRollFolder(); }));
       const hr = document.createElement('div'); hr.style.borderTop = '1px solid var(--line)'; hr.style.margin = '4px 0'; menu.append(hr);
     }
     if (take) menu.append(action('Loop this take', () => { selClip = take.id; setLoop(take.start, take.start + take.dur, true); kitMsg('Looping ' + take.name + '. Press Play.'); }));
@@ -6597,6 +6677,7 @@ function updateLoopRegion() {
 // On by default on touch screens, small screens, and computers with few processor cores. Can be changed in Settings.
 var liteMode = null;   // var: the star field, which runs earlier in the script, can already ask this
 function isLiteMode() {
+  if (typeof tlRec !== 'undefined' && tlRec) return true;   // recording the screen: draw less
   if (liteMode !== null && liteMode !== undefined) return liteMode;
   let saved = null;
   try { saved = localStorage.getItem('nl-lite'); } catch (e) {}
@@ -6625,6 +6706,118 @@ function frameDue(name) {
   b.addEventListener('click', () => setLiteMode(!isLiteMode()));
   $('settingsPanel').append(b);
   setLiteMode(isLiteMode());
+})();
+
+// ---------- Drag the playhead to any point on the timeline ----------
+(function playheadDrag() {
+  const arr = $('arr'), ph = $('ph'), ruler = $('rulerBody');
+  let drag = null;
+  function posFromX(clientX) {
+    const r = arr.getBoundingClientRect();
+    let p = (clientX - r.left + arr.scrollLeft - HDR) / px;
+    p = Math.max(0, p);
+    if ($('snap') && $('snap').checked) { const g = gridSec(); p = Math.round(p / g) * g; }
+    return p;
+  }
+  function start(e) {
+    if (e.button !== 0) return;
+    e.stopPropagation();   // dragging the playhead must not also pan the timeline
+    drag = { id: e.pointerId };
+    pos = posFromX(e.clientX); placePlayhead(); updateClock();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  }
+  function move(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    pos = posFromX(e.clientX); placePlayhead(); updateClock();
+  }
+  function end(e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    drag = null;
+    if (playing) play(pos);          // keep playing from where the playhead was dropped
+  }
+  ruler.addEventListener('pointerdown', start);
+  ph.style.pointerEvents = 'auto';
+  ph.style.cursor = 'ew-resize';
+  ph.style.width = '10px'; ph.style.marginLeft = '-5px'; ph.style.background = 'transparent';
+  ph.style.boxShadow = 'inset 2px 0 0 var(--cyan)';
+  ph.addEventListener('pointerdown', start);
+  ruler.addEventListener('pointermove', move);
+  ph.addEventListener('pointermove', move);
+  ruler.addEventListener('pointerup', end);
+  ph.addEventListener('pointerup', end);
+  ruler.addEventListener('pointercancel', end);
+  ph.addEventListener('pointercancel', end);
+})();
+
+// ---------- A / D or the left and right arrow keys move the timeline left and right ----------
+document.addEventListener('keydown', e => {
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;   // another control already used the key
+  const t = e.target;
+  if (t && t !== document.body && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+  const k = e.key.toLowerCase();
+  let dir = 0;
+  if (k === 'a' || e.key === 'ArrowLeft') dir = -1;
+  else if (k === 'd' || e.key === 'ArrowRight') dir = 1;
+  if (!dir) return;
+  const arr = $('arr');
+  arr.scrollBy({ left: dir * 120, behavior: 'auto' });
+  e.preventDefault();
+});
+
+// ---------- Right-click in the piano roll: play, pause, and choose the instrument ----------
+(function rollRightClick() {
+  const wrap = document.querySelector('.rollWrap');
+  const menu = $('ctxMenu');
+  if (!wrap || !menu) return;
+  function showMenu(items, cx, cy) {
+    menu.innerHTML = '';
+    items.forEach(it => {
+      if (it === '-') { const hr = document.createElement('div'); hr.style.borderTop = '1px solid var(--line)'; hr.style.margin = '4px 0'; menu.append(hr); return; }
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'ctxitem'; b.textContent = it[0];
+      b.setAttribute('role', 'menuitem');
+      b.addEventListener('click', () => { menu.hidden = true; it[1](); });
+      menu.append(b);
+    });
+    menu.hidden = false;
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    menu.style.left = Math.max(8, Math.min(cx, innerWidth - w - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(cy, innerHeight - h - 8)) + 'px';
+  }
+  wrap.addEventListener('contextmenu', e => {
+    e.preventDefault();
+    const items = [];
+    items.push([playing ? 'Pause' : 'Play', () => togglePlay()]);
+    items.push('-');
+    const cur = rollClipNow();
+    const curName = cur ? ((cur.midi && selClip) ? cur.inst && cur.inst.name : cur.name) : null;
+    VOICES.slice(0, 20).forEach((v, r) => {
+      items.push([(v.name === curName ? '✓ ' : '') + v.name, () => rollChoose(r)]);
+    });
+    if (VOICES.length > 20) items.push(['More instruments...', () => { const d = $('rollLibBox'); if (d) { d.open = true; d.scrollIntoView({ block: 'nearest' }); } }]);
+    items.push(['All instruments...', () => { const d = $('rollLibBox'); if (d) { d.open = true; d.scrollIntoView({ block: 'nearest' }); } }]);
+    showMenu(items, e.clientX, e.clientY);
+  });
+})();
+
+// ---------- Beginner tips the person closed stay closed ----------
+const TIPS_KEY = 'nl-tips-off';
+let dismissedTips = new Set();
+try { dismissedTips = new Set(JSON.parse(localStorage.getItem(TIPS_KEY) || '[]')); } catch (e) {}
+function saveTips() { try { localStorage.setItem(TIPS_KEY, JSON.stringify([...dismissedTips])); } catch (e) {} }
+// The id of the control (or its action name), so a closed tip stays closed for that control
+function tipIdOf(el) {
+  const t = el.closest('[id], [data-act]');
+  return t ? (t.id ? 'id:' + t.id : 'act:' + t.dataset.act) : null;
+}
+(function tipsSettings() {
+  const b = mkBtn('Show all beginner tips again', 'tipsReset', false);
+  b.id = 'tipsResetBtn';
+  b.addEventListener('click', () => {
+    dismissedTips = new Set(); saveTips();
+    kitMsg('All beginner tips will show again.');
+  });
+  $('settingsPanel').append(b);
 })();
 </script>
 </body>
