@@ -213,6 +213,11 @@ html.lite .lyricpoptele.glowing{animation:none !important}
 .lookrow input[type=color]{width:44px;height:26px;border:0;background:none;padding:0}
 .lookrow select{font:inherit;color:var(--text);background:var(--well);border:1px solid var(--line);border-radius:8px;padding:3px 6px}
 .lookrow input[type=range]{width:120px}
+/* NightLights theme: dark purple, red wording, black timeline with red edges */
+html[data-theme="NightLights"] :not(canvas):not(.clip):not(.ph):not(.loophandle){color:#ff2a3d !important}
+html[data-theme="NightLights"] #arr,
+html[data-theme="NightLights"] .body,
+html[data-theme="NightLights"] .ruler{background-color:var(--panel) !important}
 .eqfull{position:fixed;inset:0;z-index:9000;background:rgba(8,4,16,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:14px;box-sizing:border-box}
 .eqfullbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
 #eqFullCv{width:min(96vw,1200px);height:auto;max-height:70vh;border:1px solid var(--line);border-radius:10px;touch-action:none;cursor:crosshair;background:#120a1e}
@@ -753,19 +758,47 @@ function waveOf(buf) {
   return { mn, mx };
 }
 function drawClip(c, cv, color = '#b26bff') {
-  const wFull = Math.max(4, Math.round(c.dur * px)), w = Math.min(wFull, 6000), H = 104, mid = H / 2, S = mid * 0.95;
+  const wFull = Math.max(4, Math.round(c.dur * px)), H = 104, mid = H / 2, S = mid * 0.95, CAP = 6000;
+  const n = c.wave.mn.length;
+  let rel0 = 0, w = wFull;
+  if (wFull <= CAP) {
+    // Normal zoom: the whole clip is drawn at full resolution
+    cv.style.position = ''; cv.style.left = '';
+    cv.style.width = wFull + 'px';
+    cv._wide = null;
+  } else {
+    // Very zoomed in: only the part on screen is drawn, at full resolution, so it stays sharp
+    const arr = $('arr'), clipLeft = HDR + c.start * px;
+    rel0 = Math.floor(Math.max(0, arr.scrollLeft - clipLeft - 120));
+    const rel1 = Math.min(wFull, arr.scrollLeft + arr.clientWidth - clipLeft + 120);
+    w = Math.max(4, Math.ceil(rel1 - rel0));
+    cv.style.position = 'absolute'; cv.style.top = '0'; cv.style.left = rel0 + 'px';
+    cv.style.width = w + 'px';
+    cv._wide = () => drawClip(c, cv, color);
+  }
   cv.width = w; cv.height = H;
-  cv.style.width = wFull + 'px';   // full length on screen; the drawing itself stays within the browser's limit
   const g = cv.getContext('2d');
-  const n = c.wave.mn.length; if (!n) return;
-  const per = n / w;
+  const NL = document.documentElement.dataset.theme === 'NightLights';
+  if (!n) return;
+  const per = n / wFull;
   let amp = 0; for (let j = 0; j < n; j++) { const a = Math.max(-c.wave.mn[j], c.wave.mx[j]); if (a > amp) amp = a; }
   const k = S / Math.max(amp, 0.005);
   g.fillStyle = 'rgba(255,255,255,.12)'; g.fillRect(0, mid, w, 1);
   for (let x = 0; x < w; x++) {
-    const s = Math.floor(x * per), e = Math.max(s + 1, Math.floor((x + 1) * per));
+    const abs = rel0 + x;
+    const s = Math.floor(abs * per), e = Math.max(s + 1, Math.floor((abs + 1) * per));
     let lo = 0, hi = 0;
     for (let j = s; j < e && j < n; j++) { if (c.wave.mn[j] < lo) lo = c.wave.mn[j]; if (c.wave.mx[j] > hi) hi = c.wave.mx[j]; }
+    if (NL) {
+      // NightLights theme: black sound waves with a red edge
+      g.globalAlpha = 1; g.fillStyle = '#000';
+      if (hi > 0) g.fillRect(x, mid - hi * k, 1, hi * k);
+      if (lo < 0) g.fillRect(x, mid, 1, -lo * k);
+      g.fillStyle = '#ff1a2e';
+      if (hi > 0) g.fillRect(x, mid - hi * k, 1, 1);
+      if (lo < 0) g.fillRect(x, mid - lo * k - 1, 1, 1);
+      continue;
+    }
     g.globalAlpha = 1; g.fillStyle = 'hsl(' + Math.round(x / w * 300) + ', 90%, 62%)';
     if (hi > 0) g.fillRect(x, mid - hi * k, 1, hi * k);
     g.globalAlpha = 0.5;
@@ -3552,6 +3585,7 @@ function duplicateClip(id) {
 
 // ---------- Themes ----------
 const THEMES = {
+  'NightLights': { ink: '#14041f', panel: '#230a36', well: '#0a0010', line: '#5a1020', beat: '#5c1a2e', text: '#ff2a3d', dim: '#ff6b78', lamp: '#ff2a3d', glow: '#ff1a2e', cyan: '#ff5566' },
   'Night Purple': { ink: '#0d0716', panel: '#1a1027', well: '#120a1e', line: '#2e1f47', beat: '#4a2f73', text: '#f1e9ff', dim: '#9b8bb8', lamp: '#b26bff', glow: '#e05cff', cyan: '#d6a6ff' },
   'Ocean Blue': { ink: '#06111f', panel: '#0e1d33', well: '#091628', line: '#1d3658', beat: '#2a5585', text: '#e6f3ff', dim: '#86a6c6', lamp: '#4fb3ff', glow: '#2fe0ff', cyan: '#a6e4ff' },
   'Ember': { ink: '#140804', panel: '#241108', well: '#1a0b05', line: '#4a2412', beat: '#7a3a1a', text: '#fff1e6', dim: '#c09a84', lamp: '#ff8a3d', glow: '#ff5e3a', cyan: '#ffc48a' },
@@ -3591,6 +3625,8 @@ const THEMES = {
 };
 function applyTheme(name) {
   const t = THEMES[name] || THEMES['Night Purple'], st = document.documentElement.style;
+  document.documentElement.dataset.theme = THEMES[name] ? name : 'Night Purple';
+  try { if (typeof render === 'function' && typeof tracks !== 'undefined') render(); } catch (e) {}
   Object.entries(t).forEach(([k, v]) => st.setProperty('--' + k, v));
   try { localStorage.setItem('nl-theme', name); } catch (e) {}
 }
@@ -7098,6 +7134,18 @@ function applyLook() {
     applyLook();
   });
   applyLook();
+})();
+
+// ---------- Keep zoomed-in waveforms sharp while the timeline scrolls ----------
+(function sharpWaveOnScroll() {
+  const arr = $('arr'); let queued = false;
+  arr.addEventListener('scroll', () => {
+    if (queued) return; queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      document.querySelectorAll('.clip canvas').forEach(cv => { if (cv._wide) cv._wide(); });
+    });
+  }, { passive: true });
 })();
 </script>
 </body>
