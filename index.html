@@ -206,6 +206,13 @@ html.lite .lyricpoptele.glowing{animation:none !important}
 /* Tips never block the controls underneath them; only their own buttons can be clicked */
 .bpointer,.beginnerstart,.settingscallout{pointer-events:none}
 .bpointer .scx,.beginnerstart .bsx,.settingscallout .scx,.beginnerstart button{pointer-events:auto}
+.setfolder{margin:6px 0;border:1px solid var(--line);border-radius:10px;padding:6px 10px}
+.setfolder summary{cursor:pointer;font-weight:600;padding:4px 0}
+.lookbody{display:flex;flex-direction:column;gap:6px;padding:6px 0;max-height:340px;overflow:auto}
+.lookrow{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px}
+.lookrow input[type=color]{width:44px;height:26px;border:0;background:none;padding:0}
+.lookrow select{font:inherit;color:var(--text);background:var(--well);border:1px solid var(--line);border-radius:8px;padding:3px 6px}
+.lookrow input[type=range]{width:120px}
 .eqfull{position:fixed;inset:0;z-index:9000;background:rgba(8,4,16,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:14px;box-sizing:border-box}
 .eqfullbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
 #eqFullCv{width:min(96vw,1200px);height:auto;max-height:70vh;border:1px solid var(--line);border-radius:10px;touch-action:none;cursor:crosshair;background:#120a1e}
@@ -1022,12 +1029,14 @@ async function exportMixOfflineCore(fmt) {
   kitMsg('Rendering the mix...');
   try {
     init();
+    await yieldNow();
     const buf = await renderTracks(tracks, 44100);
     if (!buf) { kitMsg('Nothing to export yet. Add a take or a beat first.'); return; }
-    if (fmt === 'wav') return saveFile(new Blob([encodeWavStereo(buf)], { type: 'audio/wav' }), nameFor('wav'));
-    if (fmt === 'flac') return saveFile(new Blob([encodeFlac(buf)], { type: 'audio/flac' }), nameFor('flac'));
-    if (fmt === 'aiff') return saveFile(new Blob([encodeAiff(buf)], { type: 'audio/aiff' }), nameFor('aiff'));
-    if (fmt === 'mp3') { await loadLame(); return saveFile(encodeMp3(buf), nameFor('mp3')); }
+    await yieldNow();
+    if (fmt === 'wav') return saveFile(new Blob([await encodeWavAsync(buf)], { type: 'audio/wav' }), nameFor('wav'));
+    if (fmt === 'flac') return saveFile(new Blob([await encodeFlacAsync(buf)], { type: 'audio/flac' }), nameFor('flac'));
+    if (fmt === 'aiff') return saveFile(new Blob([await encodeAiffAsync(buf)], { type: 'audio/aiff' }), nameFor('aiff'));
+    if (fmt === 'mp3') { await loadLame(); return saveFile(await encodeMp3Async(buf), nameFor('mp3')); }
   } catch (err) { nlReportError('NL-040', fmt, err); kitMsg('Export failed: ' + err.message); }
 }
 function exportMix(fmt) {
@@ -3107,21 +3116,6 @@ async function latencyTest() {
 
 
 function nameFor(ext) { return `nightlights-mix-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.${ext}`; }
-function encodeWavStereo(buf) {
-  const chs = Math.min(2, buf.numberOfChannels), L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
-  const len = buf.length, sr = buf.sampleRate, ab = new ArrayBuffer(44 + len * chs * 2), v = new DataView(ab);
-  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
-  str(0, 'RIFF'); v.setUint32(4, 36 + len * chs * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
-  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, chs, true); v.setUint32(24, sr, true);
-  v.setUint32(28, sr * chs * 2, true); v.setUint16(32, chs * 2, true); v.setUint16(34, 16, true);
-  str(36, 'data'); v.setUint32(40, len * chs * 2, true);
-  let o = 44;
-  for (let i = 0; i < len; i++) for (let c = 0; c < chs; c++) {
-    const x = Math.max(-1, Math.min(1, c ? R[i] : L[i]));
-    v.setInt16(o, x < 0 ? x * 0x8000 : x * 0x7fff, true); o += 2;
-  }
-  return new Uint8Array(ab);
-}
 function toI16(f) {
   const out = new Int16Array(f.length);
   for (let i = 0; i < f.length; i++) { const x = Math.max(-1, Math.min(1, f[i])); out[i] = x < 0 ? x * 0x8000 : x * 0x7fff; }
@@ -3133,21 +3127,6 @@ function f80(sr) {
   const ex = 16383 + e; out[0] = ex >> 8; out[1] = ex & 0xff;
   for (let i = 0; i < 8; i++) out[2 + i] = Number((mant >> BigInt(56 - 8 * i)) & 0xffn);
   return out;
-}
-function encodeAiff(buf) {
-  const chs = Math.min(2, buf.numberOfChannels), len = buf.length, dataLen = len * chs * 2;
-  const total = 12 + 26 + 16 + dataLen, ab = new ArrayBuffer(total), v = new DataView(ab), u8 = new Uint8Array(ab);
-  const str = (o, t) => { for (let i = 0; i < 4; i++) u8[o + i] = t.charCodeAt(i); };
-  str(0, 'FORM'); v.setUint32(4, total - 8); str(8, 'AIFF');
-  str(12, 'COMM'); v.setUint32(16, 18); v.setInt16(20, chs); v.setUint32(22, len); v.setInt16(26, 16); u8.set(f80(buf.sampleRate), 28);
-  str(38, 'SSND'); v.setUint32(42, 8 + dataLen); v.setUint32(46, 0); v.setUint32(50, 0);
-  const L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
-  let o = 54;
-  for (let i = 0; i < len; i++) for (let c = 0; c < chs; c++) {
-    const x = Math.max(-1, Math.min(1, c ? R[i] : L[i]));
-    v.setInt16(o, Math.round(x < 0 ? x * 0x8000 : x * 0x7fff), false); o += 2;
-  }
-  return new Uint8Array(ab);
 }
 
 // FLAC: a valid FLAC stream with verbatim (uncompressed) frames. Players read it as normal FLAC; files are larger than compressed FLAC.
@@ -3163,39 +3142,6 @@ function utf8Number(n) {
   for (let i = 0; i < len - 1; i++) { cont.unshift(0x80 | (rest & 0x3f)); rest = Math.floor(rest / 64); }
   return [first | rest, ...cont];
 }
-function encodeFlac(buf) {
-  const chs = Math.min(2, buf.numberOfChannels), len = buf.length, sr = buf.sampleRate, BS = 4096;
-  const L = toI16(buf.getChannelData(0)), R = chs > 1 ? toI16(buf.getChannelData(1)) : null;
-  const out = [];
-  // "fLaC" marker and STREAMINFO (the last metadata block)
-  out.push(0x66, 0x4c, 0x61, 0x43);
-  const si = new Uint8Array(34), bits = [];
-  const put = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push(Math.floor(val / 2 ** i) & 1); };
-  put(BS, 16); put(BS, 16); put(0, 24); put(0, 24);
-  put(sr, 20); put(chs - 1, 3); put(15, 5); put(len, 36);
-  for (let i = 0; i < 16; i++) bits.push(0, 0, 0, 0, 0, 0, 0, 0);
-  for (let i = 0; i < 34; i++) { let b = 0; for (let k = 0; k < 8; k++) b = (b << 1) | bits[i * 8 + k]; si[i] = b; }
-  out.push(0x80, 0, 0, 34, ...si);
-  // Audio frames
-  let frame = 0;
-  for (let start = 0; start < len; start += BS, frame++) {
-    const n = Math.min(BS, len - start), hdr = [0xff, 0xf8, 0x70 | 0x0, (chs === 2 ? 0x10 : 0x00) | 0x08];
-    hdr[2] = 0x70;
-    const body = [...utf8Number(frame), (n - 1) >> 8, (n - 1) & 0xff];
-    const head = [...hdr, ...body, crc8([...hdr, ...body])];
-    const data = [];
-    for (let c = 0; c < chs; c++) {
-      data.push(0x02); // subframe: verbatim
-      const src = c ? R : L;
-      for (let i = 0; i < n; i++) { const x = src[start + i] & 0xffff; data.push(x >> 8, x & 0xff); }
-    }
-    const frameBytes = [...head, ...data];
-    const c16 = crc16(frameBytes);
-    frameBytes.push(c16 >> 8, c16 & 0xff);
-    for (const b of frameBytes) out.push(b);
-  }
-  return new Uint8Array(out);
-}
 function loadLame() {
   return new Promise((res, rej) => {
     if (window.lamejs) return res();
@@ -3204,16 +3150,6 @@ function loadLame() {
     s.onload = () => res(); s.onerror = () => rej(new Error('the MP3 encoder could not load'));
     document.head.append(s);
   });
-}
-function encodeMp3(buf) {
-  const chs = Math.min(2, buf.numberOfChannels), enc = new lamejs.Mp3Encoder(chs, buf.sampleRate, 192);
-  const L = toI16(buf.getChannelData(0)), R = chs > 1 ? toI16(buf.getChannelData(1)) : null, out = [];
-  for (let i = 0; i < L.length; i += 1152) {
-    const d = chs > 1 ? enc.encodeBuffer(L.subarray(i, i + 1152), R.subarray(i, i + 1152)) : enc.encodeBuffer(L.subarray(i, i + 1152));
-    if (d.length) out.push(d);
-  }
-  const f = enc.flush(); if (f.length) out.push(f);
-  return new Blob(out, { type: 'audio/mpeg' });
 }
 async function finishExport(blob, fmt) {
   if (shareNext) { shareNext = false; return shareBlob(blob, shareTitle, blob.type.includes('mp4') ? 'video/mp4' : 'video/webm'); }
@@ -3627,7 +3563,31 @@ const THEMES = {
   'Cyber Neon': { ink: '#07060d', panel: '#121022', well: '#0c0a18', line: '#2b2350', beat: '#3d2f8a', text: '#eef0ff', dim: '#8e8fc9', lamp: '#00f0ff', glow: '#ff2bd6', cyan: '#9ef7ff' },
   'Sakura': { ink: '#1a1218', panel: '#2a1d26', well: '#21161e', line: '#4f3646', beat: '#7d5068', text: '#fff6fa', dim: '#c7a6b8', lamp: '#ffb3cf', glow: '#ff86b0', cyan: '#ffe0ec' },
   'Desert': { ink: '#15100a', panel: '#241b10', well: '#1c150c', line: '#4b3a22', beat: '#7a5f33', text: '#fbf1de', dim: '#bfa77d', lamp: '#e8b04a', glow: '#d9793a', cyan: '#f6d98a' },
-  'Arctic': { ink: '#071019', panel: '#0f1d2b', well: '#0b1622', line: '#1f3850', beat: '#2f5878', text: '#eef8ff', dim: '#8fb4cc', lamp: '#8fe3ff', glow: '#c6f1ff', cyan: '#e0f9ff' }
+  'Arctic': { ink: '#071019', panel: '#0f1d2b', well: '#0b1622', line: '#1f3850', beat: '#2f5878', text: '#eef8ff', dim: '#8fb4cc', lamp: '#8fe3ff', glow: '#c6f1ff', cyan: '#e0f9ff' },
+  'Crimson Night': { ink: '#12060a', panel: '#220e15', well: '#1a0a10', line: '#451a26', beat: '#7a2b40', text: '#fbe9ee', dim: '#c09aa6', lamp: '#ff3b5c', glow: '#ff6b8a', cyan: '#ffb3c1' },
+  'Emerald City': { ink: '#04120c', panel: '#0b2118', well: '#082016', line: '#1b4a36', beat: '#2c6e50', text: '#e8fff4', dim: '#8fc4aa', lamp: '#2fd17e', glow: '#4dffa6', cyan: '#a6ffd1' },
+  'Gold Rush': { ink: '#120d02', panel: '#221a07', well: '#1a1405', line: '#4a3a10', beat: '#7a6018', text: '#fff8e1', dim: '#bfae7e', lamp: '#ffc83d', glow: '#ffdd70', cyan: '#fff0b3' },
+  'Lavender Dusk': { ink: '#110b1c', panel: '#1d1530', well: '#170f27', line: '#3b2d5e', beat: '#6a5199', text: '#f3eeff', dim: '#aa9cc9', lamp: '#c79cff', glow: '#e4b8ff', cyan: '#f0deff' },
+  'Synthwave Sunset': { ink: '#100617', panel: '#1d0b2e', well: '#170825', line: '#3f1b5c', beat: '#ff2e88', text: '#ffeefa', dim: '#c890c2', lamp: '#ff9f1c', glow: '#ff2e88', cyan: '#2de2e6' },
+  'Cotton Candy': { ink: '#1a0f1f', panel: '#2a1834', well: '#22142b', line: '#4d2d5e', beat: '#ff8fd1', text: '#fff4fb', dim: '#c9a3c4', lamp: '#ff9ad5', glow: '#9ee8ff', cyan: '#ffd1ec' },
+  'Matrix Green': { ink: '#000802', panel: '#021a0b', well: '#011208', line: '#0b3a1c', beat: '#0f6b2f', text: '#c6ffd9', dim: '#4f9b68', lamp: '#00ff41', glow: '#39ff85', cyan: '#9dff9d' },
+  'Deep Space': { ink: '#03040a', panel: '#0a0d1c', well: '#070a16', line: '#1c2440', beat: '#2c3a6e', text: '#e5ebff', dim: '#7a86b8', lamp: '#7a5cff', glow: '#a993ff', cyan: '#5ce1ff' },
+  'Toxic Lime': { ink: '#0a0f03', panel: '#162206', well: '#101a04', line: '#33490e', beat: '#5b8a16', text: '#f4ffd6', dim: '#a9c46e', lamp: '#b8ff1a', glow: '#d7ff5c', cyan: '#eaff9e' },
+  'Royal Blue': { ink: '#050a1c', panel: '#0c1636', well: '#081029', line: '#1d2d66', beat: '#2f4aa3', text: '#eaf0ff', dim: '#8ea3d6', lamp: '#4d7bff', glow: '#82a6ff', cyan: '#c6d8ff' },
+  'Espresso': { ink: '#130c07', panel: '#24170e', well: '#1c120a', line: '#4a3322', beat: '#7a5536', text: '#f7ead9', dim: '#b59a7e', lamp: '#c7813a', glow: '#e6a863', cyan: '#f0cf9d' },
+  'Mint Fresh': { ink: '#eef9f4', panel: '#ffffff', well: '#e4f5ed', line: '#b9e3cf', beat: '#7fc9a6', text: '#12372a', dim: '#4f7a66', lamp: '#1fa673', glow: '#17c28a', cyan: '#0c6b4c' },
+  'Blood Moon': { ink: '#0d0203', panel: '#1f0708', well: '#170406', line: '#4a0e14', beat: '#8a1a26', text: '#ffe9e9', dim: '#c48a8a', lamp: '#e0202e', glow: '#ff4d5a', cyan: '#ffb0b5' },
+  'Neon Pink': { ink: '#0c0410', panel: '#1d0a24', well: '#16081c', line: '#40124e', beat: '#8d1f9e', text: '#ffe9fb', dim: '#c48ad0', lamp: '#ff2fd0', glow: '#ff6ae4', cyan: '#ffc2f3' },
+  'Storm Grey': { ink: '#101216', panel: '#1c2026', well: '#16191e', line: '#34393f', beat: '#596068', text: '#e9edf2', dim: '#8f97a1', lamp: '#9ea7b3', glow: '#c3cad4', cyan: '#dfe5ec' },
+  'Volcano': { ink: '#0f0503', panel: '#211008', well: '#190c05', line: '#4d2410', beat: '#8a3d1c', text: '#fff0e6', dim: '#c69378', lamp: '#ff5b1f', glow: '#ff8a4d', cyan: '#ffc29e' },
+  'Aqua Glass': { ink: '#031418', panel: '#082a31', well: '#06212a', line: '#144a55', beat: '#21808f', text: '#e6fbff', dim: '#84c4cf', lamp: '#2ee6ff', glow: '#7ff3ff', cyan: '#c5fbff' },
+  'Monochrome': { ink: '#0a0a0a', panel: '#161616', well: '#111111', line: '#333333', beat: '#555555', text: '#f2f2f2', dim: '#9a9a9a', lamp: '#ffffff', glow: '#d0d0d0', cyan: '#bdbdbd' },
+  'Sunrise Pastel': { ink: '#fff6ef', panel: '#ffffff', well: '#fdeee4', line: '#f2cdb8', beat: '#e3a58b', text: '#3b2a24', dim: '#8c6f63', lamp: '#ff8a65', glow: '#ffb59a', cyan: '#ffd6c4' },
+  'Ocean Deep': { ink: '#020814', panel: '#071a2e', well: '#051426', line: '#123a5e', beat: '#1d5f94', text: '#dff3ff', dim: '#7fb3d6', lamp: '#1ea7ff', glow: '#67c9ff', cyan: '#b5e6ff' },
+  'Autumn Leaves': { ink: '#140a05', panel: '#241408', well: '#1d0f06', line: '#4f2c14', beat: '#8c4d20', text: '#fbeee2', dim: '#c79a72', lamp: '#e0782a', glow: '#f6a14e', cyan: '#ffd29a' },
+  'Ice Queen': { ink: '#050b14', panel: '#0e1b2d', well: '#0a1524', line: '#213a5c', beat: '#3d6a9e', text: '#f2fbff', dim: '#9cc3e6', lamp: '#8fe3ff', glow: '#c6f2ff', cyan: '#ffffff' },
+  'Jungle Night': { ink: '#030d07', panel: '#0a1f12', well: '#071710', line: '#173d26', beat: '#2b6b43', text: '#e9ffef', dim: '#8cc7a0', lamp: '#37d67a', glow: '#7af2a8', cyan: '#c2ffd6' },
+  'Retro Arcade': { ink: '#070512', panel: '#140f2e', well: '#0e0a22', line: '#2e2468', beat: '#5b48d6', text: '#f5f2ff', dim: '#a79cf0', lamp: '#ffd23f', glow: '#ff5d8f', cyan: '#3ef1ff' }
 };
 function applyTheme(name) {
   const t = THEMES[name] || THEMES['Night Purple'], st = document.documentElement.style;
@@ -6982,6 +6942,163 @@ document.addEventListener('keydown', e => {
     if (sel.length) { e.preventDefault(); duplicateRollSel(c, sel); }
   }
 });
+
+// ---------- Export encoders: the work is cut into slices, so the page keeps responding while a file is made ----------
+function yieldNow() { return new Promise(res => setTimeout(res, 4)); }
+function driveSync(g) { let r; do { r = g.next(); } while (!r.done); return r.value; }
+async function driveAsync(g) { for (;;) { const r = g.next(); if (r.done) return r.value; await yieldNow(); } }
+function* wavGen(buf) {
+  const chs = Math.min(2, buf.numberOfChannels), L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
+  const len = buf.length, sr = buf.sampleRate, ab = new ArrayBuffer(44 + len * chs * 2), v = new DataView(ab);
+  const str = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  str(0, 'RIFF'); v.setUint32(4, 36 + len * chs * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, chs, true); v.setUint32(24, sr, true);
+  v.setUint32(28, sr * chs * 2, true); v.setUint16(32, chs * 2, true); v.setUint16(34, 16, true);
+  str(36, 'data'); v.setUint32(40, len * chs * 2, true);
+  let o = 44;
+  for (let i = 0; i < len; i++) { if (i % 65536 === 0) yield; for (let c = 0; c < chs; c++) {
+    const x = Math.max(-1, Math.min(1, c ? R[i] : L[i]));
+    v.setInt16(o, x < 0 ? x * 0x8000 : x * 0x7fff, true); o += 2;
+  } }
+  return new Uint8Array(ab);
+}
+
+function* aiffGen(buf) {
+  const chs = Math.min(2, buf.numberOfChannels), len = buf.length, dataLen = len * chs * 2;
+  const total = 12 + 26 + 16 + dataLen, ab = new ArrayBuffer(total), v = new DataView(ab), u8 = new Uint8Array(ab);
+  const str = (o, t) => { for (let i = 0; i < 4; i++) u8[o + i] = t.charCodeAt(i); };
+  str(0, 'FORM'); v.setUint32(4, total - 8); str(8, 'AIFF');
+  str(12, 'COMM'); v.setUint32(16, 18); v.setInt16(20, chs); v.setUint32(22, len); v.setInt16(26, 16); u8.set(f80(buf.sampleRate), 28);
+  str(38, 'SSND'); v.setUint32(42, 8 + dataLen); v.setUint32(46, 0); v.setUint32(50, 0);
+  const L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
+  let o = 54;
+  for (let i = 0; i < len; i++) { if (i % 65536 === 0) yield; for (let c = 0; c < chs; c++) {
+    const x = Math.max(-1, Math.min(1, c ? R[i] : L[i]));
+    v.setInt16(o, Math.round(x < 0 ? x * 0x8000 : x * 0x7fff), false); o += 2;
+  } }
+  return new Uint8Array(ab);
+}
+
+function* flacGen(buf) {
+  const chs = Math.min(2, buf.numberOfChannels), len = buf.length, sr = buf.sampleRate, BS = 4096;
+  const L = toI16(buf.getChannelData(0)), R = chs > 1 ? toI16(buf.getChannelData(1)) : null;
+  const out = [];
+  // "fLaC" marker and STREAMINFO (the last metadata block)
+  out.push(0x66, 0x4c, 0x61, 0x43);
+  const si = new Uint8Array(34), bits = [];
+  const put = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push(Math.floor(val / 2 ** i) & 1); };
+  put(BS, 16); put(BS, 16); put(0, 24); put(0, 24);
+  put(sr, 20); put(chs - 1, 3); put(15, 5); put(len, 36);
+  for (let i = 0; i < 16; i++) bits.push(0, 0, 0, 0, 0, 0, 0, 0);
+  for (let i = 0; i < 34; i++) { let b = 0; for (let k = 0; k < 8; k++) b = (b << 1) | bits[i * 8 + k]; si[i] = b; }
+  out.push(0x80, 0, 0, 34, ...si);
+  // Audio frames
+  let frame = 0;
+  for (let start = 0; start < len; start += BS, frame++) {
+    yield;
+    const n = Math.min(BS, len - start), hdr = [0xff, 0xf8, 0x70 | 0x0, (chs === 2 ? 0x10 : 0x00) | 0x08];
+    hdr[2] = 0x70;
+    const body = [...utf8Number(frame), (n - 1) >> 8, (n - 1) & 0xff];
+    const head = [...hdr, ...body, crc8([...hdr, ...body])];
+    const data = [];
+    for (let c = 0; c < chs; c++) {
+      data.push(0x02); // subframe: verbatim
+      const src = c ? R : L;
+      for (let i = 0; i < n; i++) { const x = src[start + i] & 0xffff; data.push(x >> 8, x & 0xff); }
+    }
+    const frameBytes = [...head, ...data];
+    const c16 = crc16(frameBytes);
+    frameBytes.push(c16 >> 8, c16 & 0xff);
+    for (const b of frameBytes) out.push(b);
+  }
+  return new Uint8Array(out);
+}
+
+function* mp3Gen(buf) {
+  const chs = Math.min(2, buf.numberOfChannels), enc = new lamejs.Mp3Encoder(chs, buf.sampleRate, 192);
+  const L = toI16(buf.getChannelData(0)), R = chs > 1 ? toI16(buf.getChannelData(1)) : null, out = [];
+  for (let i = 0; i < L.length; i += 1152) {
+    if ((i / 1152) % 64 === 0) yield;
+    const d = chs > 1 ? enc.encodeBuffer(L.subarray(i, i + 1152), R.subarray(i, i + 1152)) : enc.encodeBuffer(L.subarray(i, i + 1152));
+    if (d.length) out.push(d);
+  }
+  const f = enc.flush(); if (f.length) out.push(f);
+  return new Blob(out, { type: 'audio/mpeg' });
+}
+
+function encodeWavStereo(buf) { return driveSync(wavGen(buf)); }
+function encodeAiff(buf) { return driveSync(aiffGen(buf)); }
+function encodeFlac(buf) { return driveSync(flacGen(buf)); }
+function encodeMp3(buf) { return driveSync(mp3Gen(buf)); }
+const encodeWavAsync = buf => driveAsync(wavGen(buf));
+const encodeAiffAsync = buf => driveAsync(aiffGen(buf));
+const encodeFlacAsync = buf => driveAsync(flacGen(buf));
+const encodeMp3Async = buf => driveAsync(mp3Gen(buf));
+
+// ---------- Settings: Themes & look folder, with full colour, shape, font, and star controls ----------
+const LOOK_COLORS = [['ink', 'Background'], ['panel', 'Panels'], ['well', 'Boxes and wells'], ['line', 'Lines and borders'],
+  ['text', 'Main text'], ['dim', 'Secondary text'], ['beat', 'Beat colour'], ['lamp', 'Accent (lamp)'], ['glow', 'Glow'], ['cyan', 'Highlight']];
+const LOOK_FONTS = { 'System': 'system-ui, sans-serif', 'Serif': 'Georgia, "Times New Roman", serif', 'Mono': 'ui-monospace, Menlo, Consolas, monospace', 'Rounded': 'ui-rounded, "Trebuchet MS", sans-serif' };
+let look = { colors: {}, radius: null, font: 'System', starsOn: true, starBright: 60 };
+try { look = Object.assign(look, JSON.parse(localStorage.getItem('nl-look') || '{}')); } catch (e) {}
+function saveLook() { try { localStorage.setItem('nl-look', JSON.stringify(look)); } catch (e) {} }
+function applyLook() {
+  const st = document.documentElement.style;
+  Object.entries(look.colors || {}).forEach(([k, v]) => st.setProperty('--' + k, v));
+  if (look.radius != null) st.setProperty('--r', look.radius + 'px');
+  document.body.style.fontFamily = LOOK_FONTS[look.font] || LOOK_FONTS.System;
+  const sf = $('starfield');
+  if (sf) { sf.style.display = look.starsOn ? '' : 'none'; sf.style.opacity = (look.starBright / 100).toFixed(2); }
+}
+(function lookFolder() {
+  const panel = $('settingsPanel'); if (!panel) return;
+  const det = document.createElement('details'); det.id = 'lookFolder'; det.className = 'setfolder';
+  const sum = document.createElement('summary'); sum.textContent = 'Themes & look';
+  const body = document.createElement('div'); body.className = 'lookbody';
+  det.append(sum, body); panel.prepend(det);
+  const tp = $('themePick');
+  const row = (label, control) => { const r = document.createElement('label'); r.className = 'lookrow'; const t = document.createElement('span'); t.textContent = label; r.append(t, control); return r; };
+  if (tp) body.append(row('Preset', tp));
+  const colorInputs = {};
+  const curColor = k => { const v = getComputedStyle(document.documentElement).getPropertyValue('--' + k).trim(); return /^#[0-9a-f]{6}$/i.test(v) ? v : '#000000'; };
+  LOOK_COLORS.forEach(([k, label]) => {
+    const inp = document.createElement('input'); inp.type = 'color'; inp.value = look.colors[k] || curColor(k);
+    inp.addEventListener('input', () => { look.colors[k] = inp.value; applyLook(); saveLook(); });
+    colorInputs[k] = inp; body.append(row(label, inp));
+  });
+  const radius = document.createElement('input'); radius.type = 'range'; radius.min = 0; radius.max = 24; radius.step = 1;
+  radius.value = look.radius != null ? look.radius : 10;
+  radius.addEventListener('input', () => { look.radius = +radius.value; applyLook(); saveLook(); });
+  body.append(row('Corner roundness', radius));
+  const font = document.createElement('select');
+  Object.keys(LOOK_FONTS).forEach(n => font.append(new Option(n, n)));
+  font.value = look.font;
+  font.addEventListener('change', () => { look.font = font.value; applyLook(); saveLook(); });
+  body.append(row('Font', font));
+  const stars = document.createElement('input'); stars.type = 'checkbox'; stars.checked = look.starsOn;
+  stars.addEventListener('change', () => { look.starsOn = stars.checked; applyLook(); saveLook(); });
+  body.append(row('Star background', stars));
+  const bright = document.createElement('input'); bright.type = 'range'; bright.min = 0; bright.max = 100; bright.step = 5; bright.value = look.starBright;
+  bright.addEventListener('input', () => { look.starBright = +bright.value; applyLook(); saveLook(); });
+  body.append(row('Star brightness', bright));
+  const reset = mkBtn('Reset look to this preset', 'lookReset', false);
+  reset.addEventListener('click', () => {
+    look = { colors: {}, radius: null, font: 'System', starsOn: true, starBright: 60 };
+    saveLook();
+    if (tp) applyTheme(tp.value);
+    Object.entries(colorInputs).forEach(([k, inp]) => inp.value = curColor(k));
+    radius.value = 10; font.value = 'System'; stars.checked = true; bright.value = 60;
+    applyLook(); kitMsg('Look reset to the preset.');
+  });
+  body.append(reset);
+  // Changing the preset clears the colour changes made on top of the old one
+  if (tp) tp.addEventListener('change', () => {
+    look.colors = {}; saveLook();
+    Object.entries(colorInputs).forEach(([k, inp]) => inp.value = curColor(k));
+    applyLook();
+  });
+  applyLook();
+})();
 </script>
 </body>
 </html>
