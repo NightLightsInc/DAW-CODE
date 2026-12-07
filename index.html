@@ -483,7 +483,7 @@ main{grid-column:2;grid-row:2;min-width:0;min-height:0;overflow:auto;display:fle
     <output id="clock">0:00.0</output>
     <span id="bpmDetect" class="bpmdetect" title="Tempo of the audio playing right now">BPM --</span>
     <label class="ctl">Tempo <input id="bpm" type="range" min="10" max="300" value="96"><output id="bpmOut">96</output></label>
-    <label class="ctl">Zoom <input id="zoom" type="range" min="1" max="6000" value="80"></label>
+    <input id="zoom" type="range" min="1" max="6000" value="80" hidden>
     <label class="ctl">Master <input id="master" type="range" min="0" max="1" step="0.01" value="0.8"></label>
     <label class="ctl"><input id="snap" type="checkbox" checked> Snap to beat</label>
     <button id="addTrack">Add track</button>
@@ -3209,6 +3209,7 @@ document.querySelectorAll('#exportMenu button').forEach(b => b.addEventListener(
 // Sliders get a typeable number box beside them (works for sliders added later too)
 function addNumBox(r) {
   if (r.dataset.nb) return;
+  if (r.id === 'zoom' || r.id === 'master') return;   // their value boxes are removed with them
   r.dataset.nb = '1';
   const pct = +r.min === 0 && +r.max === 1 && +r.step < 0.1;
   const n = document.createElement('input');
@@ -3355,7 +3356,7 @@ function renderPresets() {
   sharedPresets.forEach(p => pick.append(new Option('Shared: ' + p.name, 's:' + p.id)));
   filePresets.forEach(p => pick.append(new Option('File: ' + p.name, 'f:' + p.id)));
   if (presetDraft && presetDraft.key) pick.value = presetDraft.key;
-  row.append(makeTrackPick(), pick, mkBtn('Import preset file', 'presetImport', false), mkBtn('Edit selected', 'presetEdit', false), mkBtn('New preset', 'presetNew', false), mkBtn('Apply to FX track', 'presetApply', false));
+  row.append(makeTrackPick(), pick, mkBtn('Import preset file', 'presetImport', false), mkBtn('Edit selected', 'presetEdit', false), mkBtn('New preset', 'presetNew', false), mkBtn('Apply preset', 'presetApply', false));
   box.append(row);
   if (presetDraft) box.append(renderDraft());
   const note = document.createElement('p'); note.className = 'fxempty';
@@ -3636,7 +3637,7 @@ function applyTheme(name) {
   Object.keys(THEMES).forEach(n => tp.append(new Option(n, n)));
   let saved = null;
   try { saved = localStorage.getItem('nl-theme'); } catch (e) {}
-  tp.value = THEMES[saved] ? saved : 'Night Purple';
+  tp.value = THEMES[saved] ? saved : 'NightLights';
   applyTheme(tp.value);
   tp.addEventListener('change', () => applyTheme(tp.value));
   document.querySelector('.transport').prepend(tp);
@@ -5117,6 +5118,7 @@ function fadeEnv(g, c, tr, t0, into) {
 const knobs = [];
 function makeKnob(r) {
   if (r.dataset.knob) return;
+  if (r.id === 'zoom' || r.id === 'master') return;   // these two are removed from the top bar
   r.dataset.knob = '1';
   const k = document.createElement('div');
   k.className = 'knob'; k.tabIndex = 0; k.setAttribute('role', 'slider');
@@ -5481,7 +5483,7 @@ $('beat').addEventListener('click', e => {
   };
   const ACT = {
     presetImport: ['Import preset file', 'Loads a preset file you saved earlier onto the selected track.'],
-    presetApply: ['Apply to FX track', 'Puts the chosen preset on the track selected above.'],
+    presetApply: ['Apply preset', 'Puts the chosen preset on the track selected above.'],
     presetEdit: ['Edit selected', 'Opens the chosen preset so you can change its effects.'],
     presetNew: ['New preset', 'Starts an empty effects chain you can build from scratch.'],
     cardApply: ['Apply preset', 'Puts this preset on the track selected above.'],
@@ -5546,7 +5548,7 @@ $('beat').addEventListener('click', e => {
     instAll: 'Open the menu and pick a synth, drum, or guitar. Then click Add instrument.',
     addInst: 'Adds the instrument picked in the menu as a new row in the rack.',
     sfxAdd: 'Adds the chosen sound effect to the selected track at the playhead.',
-    presetPick: 'Pick a preset, then Apply to FX track. Presets are full effect chains you can edit.',
+    presetPick: 'Pick a preset, then Apply preset. Presets are full effect chains you can edit.',
     settingsBtn: 'Opens a panel with the less-used tools. Click outside the panel to close it.'
   };
   function detailFor(el) {
@@ -6100,6 +6102,7 @@ function applyBeatPreset(b) {
 
   const btn = openBtn;
   btn.addEventListener('click', open);
+  window.nlOpenLyrics = open;
   window.addEventListener('keydown', e => { if (e.key === 'Escape' && pop && e.target === document.body) { pop.remove(); pop = null; ta = tele = teleB = lab = null; } });
 })();
 // ---------- Right-click menu on the timeline: split, duplicate, fades, pitch, volume, select all tracks, delete ----------
@@ -6134,6 +6137,12 @@ function applyBeatPreset(b) {
       const hr = document.createElement('div'); hr.style.borderTop = '1px solid var(--line)'; hr.style.margin = '4px 0'; menu.append(hr);
     }
     if (take) menu.append(action('Loop this take', () => { selClip = take.id; setLoop(take.start, take.start + take.dur, true); kitMsg('Looping ' + take.name + '. Press Play.'); }));
+    // Ripple and sound effects
+    const rip = $('ripple');
+    if (rip) menu.append(action((rip.checked ? '✓ ' : '    ') + 'Ripple (close the gap when takes move)', () => {
+      rip.checked = !rip.checked; rip.dispatchEvent(new Event('change')); kitMsg('Ripple ' + (rip.checked ? 'on' : 'off') + '.');
+    }));
+    menu.append(action('Pop out teleprompter', () => { if (window.nlOpenLyrics) window.nlOpenLyrics(); }));
     menu.append(action('Add track layer', () => $('addTrack').click()));
     menu.append(action('Undo', () => window.nlUndo()));
     const snapOn = !!($('snap') && $('snap').checked);
@@ -6743,6 +6752,7 @@ function updateLoopRegion() {
     e.preventDefault(); undo();
   });
   window.nlUndo = undo;
+  window.nlResetUndo = () => { undoStack.length = 0; baseline(); updateUndo(); };
 })();
 
 // ---------- Lighter mode: less work for the computer, for phones, tablets, calls, and screen sharing ----------
@@ -7172,6 +7182,74 @@ function applyLook() {
       document.querySelectorAll('.clip canvas').forEach(cv => { if (cv._wide) cv._wide(); });
     });
   }, { passive: true });
+})();
+
+// ---------- Clear all: removes all the work and starts a brand new project ----------
+function clearAllWork() {
+  if (!confirm('Clear everything? All takes, instruments, notes, lyrics, and the undo history will be removed.')) return;
+  pause();
+  tracks = [1, 2, 3, 4, 5, 6].map(n => mkTrack('Track ' + n));
+  VOICES.length = 0;
+  bmuted.length = 0; bvol.length = 0; bpitch.length = 0; bpan.length = 0;
+  grid = [];
+  kits.forEach(k => { k.slots = []; });
+  sel = 0; fxSel = 0; chSel = 0; pos = 0; editSel = null; rollChan = null;
+  trackSet = new Set(); clipSet = new Set(); selClip = null; rollSelNotes = new Set();
+  setLoop(0, 0, false);
+  try { localStorage.removeItem('nl-lyrics'); } catch (e) {}
+  const ly = $('lyricsBox'); if (ly) ly.value = '';
+  if (window.nlResetUndo) window.nlResetUndo();
+  render(); buildBeat(); renderFx(); renderMixer(); placePlayhead(); updateClock();
+  kitMsg('Everything cleared. Starting fresh.');
+}
+(function clearAllButton() {
+  const sp = $('settingsPanel'); if (!sp) return;
+  const b = mkBtn('Clear all', 'clearAll', false);
+  b.id = 'clearAllBtn';
+  b.title = 'Removes all the work and starts a brand new project';
+  b.addEventListener('click', clearAllWork);
+  sp.append(b);
+})();
+
+// ---------- The edit bar is gone: Split, Duplicate, Fades, Pitch, Volume, and Delete are on the right-click menu ----------
+// Grid, Ripple, and the sound effects that lived on that bar move into a folder in Settings
+(function removeEditBar() {
+  const bar = document.querySelector('.edittools'); const sp = $('settingsPanel');
+  if (!bar || !sp) return;
+  const det = document.createElement('details'); det.className = 'setfolder'; det.id = 'editFolder';
+  const sum = document.createElement('summary'); sum.textContent = 'Grid, ripple and sound effects';
+  const body = document.createElement('div'); body.className = 'lookbody';
+  det.append(sum, body); sp.prepend(det);
+  const grid = $('gridSel') && $('gridSel').closest('label');
+  const ripple = $('ripple') && $('ripple').closest('label');
+  const sfx = $('sfxSel') && $('sfxSel').closest('label');
+  const sfxAdd = $('sfxAdd');
+  [grid, ripple, sfx, sfxAdd].forEach(el => { if (el) body.append(el); });
+  bar.style.display = 'none';
+})();
+
+// ---------- Top bar layout: the Grid setting sits where the Zoom knob was, and the level meter sits just before Master ----------
+(function topBarLayout() {
+  const masterLab = $('master') && $('master').closest('label');
+  const gridLab = $('gridSel') && $('gridSel').closest('label');
+  const meter = $('masterMeter');
+  if (!masterLab || !meter) return;
+  if (gridLab) masterLab.parentNode.insertBefore(gridLab, masterLab);
+  masterLab.parentNode.insertBefore(meter, masterLab);
+})();
+
+// ---------- The Master knob and its number box are removed from the top bar; the master level stays at its usual setting ----------
+(function removeMasterKnob() {
+  const m = $('master'); if (!m) return;
+  const lab = m.closest('label'); if (lab) lab.style.display = 'none';
+  m.hidden = true;
+})();
+
+// ---------- The Grid setting sits next to the BPM tracker ----------
+(function gridNextToBpm() {
+  const bpmEl = $('bpmDetect'), gridLab = $('gridSel') && $('gridSel').closest('label');
+  if (!bpmEl || !gridLab) return;
+  bpmEl.after(gridLab);
 })();
 </script>
 </body>
