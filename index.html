@@ -132,7 +132,7 @@ kbd{border:1px solid var(--line);border-radius:4px;padding:0 5px;font:inherit;co
 .lyricpopta[hidden],.lyricpoptele[hidden]{display:none}
 .lyricpoptele{overflow-y:auto;font-size:20px;line-height:1.6;white-space:pre-wrap}
 .lyricpoptele.glowing{animation:nlWordGlow 1.8s ease-in-out infinite}
-@keyframes nlWordGlow{0%,100%{color:#ffffff;text-shadow:0 0 4px #c8a4ff,0 0 10px #7fd3ff}50%{color:#f5e9ff;text-shadow:0 0 12px #ff8ad8,0 0 22px #c8a4ff}}
+@keyframes nlWordGlow{0%,100%{text-shadow:0 0 4px #c8a4ff,0 0 10px #7fd3ff}50%{text-shadow:0 0 12px #ff8ad8,0 0 22px #c8a4ff}}
 @media (prefers-reduced-motion: reduce){.lyricpoptele.glowing{animation:none;text-shadow:0 0 8px #c8a4ff}}
 .lyricpopbar{display:flex;gap:8px;align-items:center}
 .lyricpopbar input{flex:1}
@@ -5302,13 +5302,17 @@ let meterAns = null, meterSplit = null, meterSilence = null;
   tempo.after(mic);
 })();
 // ---------- Stars that twinkle in and out across the whole screen ----------
-(function starfield() {
-  if (isLiteMode()) return;   // lighter mode: no animated stars
-  const field = document.createElement('div');
-  field.id = 'starfield'; field.setAttribute('aria-hidden', 'true');
-  for (let i = 0; i < 60; i++) {
+// Star background: how many stars and how big they are come from the look settings
+let starCount = 60, starScale = 1;
+function buildStars() {
+  let field = $('starfield');
+  if (!field) { field = document.createElement('div'); field.id = 'starfield'; field.setAttribute('aria-hidden', 'true'); document.body.prepend(field); }
+  field.innerHTML = '';
+  if (isLiteMode()) { field.style.display = 'none'; return; }
+  field.style.display = '';
+  for (let i = 0; i < starCount; i++) {
     const st = document.createElement('i');
-    const size = Math.random() < 0.7 ? 1 : 2;
+    const base = Math.random() < 0.7 ? 1 : 2, size = Math.max(1, Math.round(base * starScale * 2) / 2);
     st.style.width = size + 'px'; st.style.height = size + 'px';
     st.style.left = (Math.random() * 100).toFixed(2) + '%';
     st.style.top = (Math.random() * 100).toFixed(2) + '%';
@@ -5317,8 +5321,8 @@ let meterAns = null, meterSplit = null, meterSilence = null;
     st.style.setProperty('--o', (0.45 + Math.random() * 0.5).toFixed(2));
     field.append(st);
   }
-  document.body.append(field);
-})();
+}
+buildStars();
 // ---------- One instrument menu for synths, drums and guitars ----------
 (function singleInstrumentMenu() {
   const sel = document.createElement('select');
@@ -6023,7 +6027,18 @@ function applyBeatPreset(b) {
     const sl = document.createElement('input'); sl.type = 'range'; sl.min = '10'; sl.max = '200'; sl.step = '5'; sl.value = String(speed);
     sl.id = 'lyricsSpeed'; sl.setAttribute('aria-label', 'Teleprompter speed');
     sl.addEventListener('input', () => { speed = +sl.value; lab.textContent = 'Speed ' + speed + ' px/s'; });
-    bar.append(lab, sl);
+    const tcol = document.createElement('input'); tcol.type = 'color'; tcol.id = 'teleColor';
+    tcol.title = 'Teleprompter text colour'; tcol.setAttribute('aria-label', 'Teleprompter text colour');
+    let savedCol = '#ffffff';
+    try { savedCol = localStorage.getItem('nl-tele-color') || savedCol; } catch (err) {}
+    tcol.value = savedCol;
+    const applyTeleColor = () => { if (tele) tele.style.setProperty('color', tcol.value, 'important'); };
+    tcol.addEventListener('input', () => {
+      applyTeleColor();
+      try { localStorage.setItem('nl-tele-color', tcol.value); } catch (err) {}
+    });
+    bar.append(lab, sl, tcol);
+    applyTeleColor();
     box.append(head, ta, tele, bar);
     document.body.append(box);
     pop = box;
@@ -7075,7 +7090,7 @@ const encodeMp3Async = buf => driveAsync(mp3Gen(buf));
 const LOOK_COLORS = [['ink', 'Background'], ['panel', 'Panels'], ['well', 'Boxes and wells'], ['line', 'Lines and borders'],
   ['text', 'Main text'], ['dim', 'Secondary text'], ['beat', 'Beat colour'], ['lamp', 'Accent (lamp)'], ['glow', 'Glow'], ['cyan', 'Highlight']];
 const LOOK_FONTS = { 'System': 'system-ui, sans-serif', 'Serif': 'Georgia, "Times New Roman", serif', 'Mono': 'ui-monospace, Menlo, Consolas, monospace', 'Rounded': 'ui-rounded, "Trebuchet MS", sans-serif' };
-let look = { colors: {}, radius: null, font: 'System', starsOn: true, starBright: 60 };
+let look = { colors: {}, radius: null, font: 'System', starsOn: true, starBright: 60, starCount: 60, starSize: 1 };
 try { look = Object.assign(look, JSON.parse(localStorage.getItem('nl-look') || '{}')); } catch (e) {}
 function saveLook() { try { localStorage.setItem('nl-look', JSON.stringify(look)); } catch (e) {} }
 function applyLook() {
@@ -7085,6 +7100,7 @@ function applyLook() {
   document.body.style.fontFamily = LOOK_FONTS[look.font] || LOOK_FONTS.System;
   const sf = $('starfield');
   if (sf) { sf.style.display = look.starsOn ? '' : 'none'; sf.style.opacity = (look.starBright / 100).toFixed(2); }
+  starCount = look.starCount != null ? look.starCount : 60; starScale = look.starSize != null ? look.starSize : 1;
 }
 (function lookFolder() {
   const panel = $('settingsPanel'); if (!panel) return;
@@ -7117,13 +7133,22 @@ function applyLook() {
   const bright = document.createElement('input'); bright.type = 'range'; bright.min = 0; bright.max = 100; bright.step = 5; bright.value = look.starBright;
   bright.addEventListener('input', () => { look.starBright = +bright.value; applyLook(); saveLook(); });
   body.append(row('Star brightness', bright));
+  const count = document.createElement('input'); count.type = 'range'; count.min = 0; count.max = 300; count.step = 10;
+  count.value = look.starCount != null ? look.starCount : 60;
+  count.addEventListener('input', () => { look.starCount = +count.value; saveLook(); starCount = look.starCount; buildStars(); });
+  body.append(row('Number of stars', count));
+  const size = document.createElement('input'); size.type = 'range'; size.min = 0.5; size.max = 4; size.step = 0.5;
+  size.value = look.starSize != null ? look.starSize : 1;
+  size.addEventListener('input', () => { look.starSize = +size.value; saveLook(); starScale = look.starSize; buildStars(); });
+  body.append(row('Star size', size));
   const reset = mkBtn('Reset look to this preset', 'lookReset', false);
   reset.addEventListener('click', () => {
-    look = { colors: {}, radius: null, font: 'System', starsOn: true, starBright: 60 };
+    look = { colors: {}, radius: null, font: 'System', starsOn: true, starBright: 60, starCount: 60, starSize: 1 };
     saveLook();
     if (tp) applyTheme(tp.value);
     Object.entries(colorInputs).forEach(([k, inp]) => inp.value = curColor(k));
     radius.value = 10; font.value = 'System'; stars.checked = true; bright.value = 60;
+    count.value = 60; size.value = 1; starCount = 60; starScale = 1; buildStars();
     applyLook(); kitMsg('Look reset to the preset.');
   });
   body.append(reset);
@@ -7134,6 +7159,7 @@ function applyLook() {
     applyLook();
   });
   applyLook();
+  buildStars();   // the saved number and size of stars
 })();
 
 // ---------- Keep zoomed-in waveforms sharp while the timeline scrolls ----------
