@@ -218,6 +218,9 @@ html[data-theme="NightLights"] :not(canvas):not(.clip):not(.ph):not(.loophandle)
 html[data-theme="NightLights"] #arr,
 html[data-theme="NightLights"] .body,
 html[data-theme="NightLights"] .ruler{background-color:var(--panel) !important}
+.quickrow{display:none;gap:6px;flex-wrap:wrap;justify-content:center;align-items:center;margin-top:8px}
+.quickrow.on{display:flex}
+.quickrow button{font-size:13px;padding:6px 12px}
 .eqfull{position:fixed;inset:0;z-index:9000;background:rgba(8,4,16,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:14px;box-sizing:border-box}
 .eqfullbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
 #eqFullCv{width:min(96vw,1200px);height:auto;max-height:70vh;border:1px solid var(--line);border-radius:10px;touch-action:none;cursor:crosshair;background:#120a1e}
@@ -495,9 +498,6 @@ main{grid-column:2;grid-row:2;min-width:0;min-height:0;overflow:auto;display:fle
   <details class="folder" open>
     <summary>Beat making</summary>
     <div class="fitems">
-      <label><input type="checkbox" data-show="kit" checked> Kits and channel rack</label>
-      <label><input type="checkbox" data-show="synth" checked> Synth editor</label>
-      <label><input type="checkbox" data-show="roll" checked> Piano roll</label>
     </div>
   </details>
   <details class="folder" open>
@@ -1897,7 +1897,7 @@ $('roll').addEventListener('pointerdown', e => {
     c.notes.push({ s: q.s, len: 1, p: rollPick });
     afterRollEdit(); playPreview(rollPick); return;
   }
-  if (n && Math.abs(q.x - (n.s + n.len) * CELL) <= 6) {
+  if (n && Math.abs(q.x - (n.s + n.len) * CELL) <= 10) {   // grab the right edge of a note to make it longer or shorter
     rollDrag = { mode: 'resize', c, n }; $('roll').setPointerCapture(e.pointerId); return;
   }
   if (n) {
@@ -6156,10 +6156,10 @@ function applyBeatPreset(b) {
     menu.append(action('Duplicate', () => $('dupTrack').click()));
     const takes = takesNow();
     const first = takes[0] || take;
-    const fi = numberBox(0, 30, 0.1, first ? (first.fadeIn || 0) : 0, v => { $('fadeIn').value = Math.max(0, v || 0); $('fadeIn').dispatchEvent(new Event('change')); });
-    menu.append(row('Fade in (s)', fi));
-    const fo = numberBox(0, 30, 0.1, first ? (first.fadeOut || 0) : 0, v => { $('fadeOut').value = Math.max(0, v || 0); $('fadeOut').dispatchEvent(new Event('change')); });
-    menu.append(row('Fade out (s)', fo));
+    // Fades are set by marking the spot on the timeline
+    const fadeTake = take || (selClip ? findClip(selClip) : null);   // the take under the pointer, or the selected take
+    menu.append(action('Fade in: click where it should reach full volume', () => armFadeMark(fadeTake, 'in')));
+    menu.append(action('Fade out: click where it should start fading', () => armFadeMark(fadeTake, 'out')));
     const pt = numberBox(-24, 24, 1, first ? (first.pitch || 0) : 0, v => { if (selClip) { $('clipPitch').value = v; $('clipPitch').dispatchEvent(new Event('change')); } });
     menu.append(row('Pitch (semitones)', pt));
     const vol = document.createElement('input'); vol.type = 'range'; vol.min = 0; vol.max = 200; vol.step = 1;
@@ -6174,6 +6174,7 @@ function applyBeatPreset(b) {
     const vr = row('Volume', null); vr.append(vol, volOut); menu.append(vr);
     menu.append(action('Select all tracks', () => $('selAll').click()));
     menu.append(action('Delete', () => $('delSel').click()));
+    menu.append(action('Clear all', () => clearAllWork()));
     // Keep it on screen
     menu.hidden = false;
     const w = menu.offsetWidth, h = menu.offsetHeight;
@@ -7250,6 +7251,90 @@ function clearAllWork() {
   const bpmEl = $('bpmDetect'), gridLab = $('gridSel') && $('gridSel').closest('label');
   if (!bpmEl || !gridLab) return;
   bpmEl.after(gridLab);
+})();
+
+// ---------- Settings: the grid, ripple, and sound effects folder is removed; Clear all is on the right-click menu ----------
+(function settingsCleanup() {
+  // Hidden rather than deleted: Ripple's switch still lives inside it and the right-click menu reads it
+  const f = $('editFolder'); if (f) f.style.display = 'none';
+  const c = $('clearAllBtn'); if (c) c.remove();
+})();
+
+// ---------- Piano roll: the right edge of a note stretches it; the pointer shows when it can be grabbed ----------
+(function noteEdgeCursor() {
+  const cv = $('roll');
+  cv.addEventListener('pointermove', e => {
+    const c = rollClipNow(); if (!c || !c.notes || rollDrag) return;
+    const q = rollPos(e);
+    const onEdge = c.notes.some(n => q.p === n.p && Math.abs(q.x - (n.s + n.len) * CELL) <= 10);
+    cv.style.cursor = onEdge ? 'ew-resize' : '';
+  });
+})();
+
+// ---------- Fullscreen: play, pause, rewind, loop, undo, and record move up under the title and description ----------
+(function quickRowInFullscreen() {
+  const brand = document.querySelector('.brand'), transport = document.querySelector('.transport');
+  if (!brand || !transport) return;
+  const row = document.createElement('div');
+  row.id = 'quickRow'; row.className = 'quickrow';
+  row.setAttribute('role', 'toolbar'); row.setAttribute('aria-label', 'Playback controls');
+  brand.append(row);
+  const ids = ['play', 'pause', 'rewind', 'loopBtn', 'undoBtn', 'rec'];
+  const place = on => {
+    if (on) {
+      ids.forEach(id => { const el = $(id); if (el) row.append(el); });
+      row.classList.add('on');
+    } else {
+      const anchor = $('clock');
+      ids.forEach(id => { const el = $(id); if (el) transport.insertBefore(el, anchor && anchor.parentNode === transport ? anchor : null); });
+      row.classList.remove('on');
+    }
+  };
+  const isFs = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+  const sync = () => place(isFs());
+  document.addEventListener('fullscreenchange', sync);
+  document.addEventListener('webkitfullscreenchange', sync);
+  window.nlQuickRow = place;   // lets the page show the row without entering fullscreen
+  sync();
+})();
+
+// ---------- Fades by marking: press a fade button, then click the spot on the timeline ----------
+let fadeMark = null;   // { id, mode: 'in' | 'out' }
+function armFadeMark(take, mode) {
+  if (!take) { kitMsg('Select a take first, then choose a fade.'); return; }
+  fadeMark = { id: take.id, mode };
+  kitMsg(mode === 'in' ? 'Click the timeline where the fade in should end. Press Esc to cancel.' : 'Click the timeline where the fade out should start. Press Esc to cancel.');
+}
+document.addEventListener('pointerdown', e => {
+  if (!fadeMark) return;
+  e.stopPropagation(); e.preventDefault();   // the click marks the fade, and does nothing else
+  const m = fadeMark; fadeMark = null;
+  const c = findClip(m.id); if (!c) return;
+  const arr = $('arr'), r = arr.getBoundingClientRect();
+  let t = (e.clientX - r.left + arr.scrollLeft - HDR) / px;
+  if ($('snap') && $('snap').checked) { const g = gridSec(); t = Math.round(t / g) * g; }
+  if (m.mode === 'in') {
+    c.fadeIn = Math.max(0, Math.min(c.dur, t - c.start));
+    kitMsg('Fade in set to ' + c.fadeIn.toFixed(2) + ' s.');
+  } else {
+    c.fadeOut = Math.max(0, Math.min(c.dur, c.start + c.dur - t));
+    kitMsg('Fade out set to ' + c.fadeOut.toFixed(2) + ' s.');
+  }
+  render();
+}, true);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && fadeMark) { fadeMark = null; kitMsg('Fade cancelled.'); } });
+
+// ---------- The Undo button is removed from the top bar; Undo is on the right-click menu and on Ctrl+Z ----------
+(function removeUndoButton() {
+  const u = $('undoBtn'); if (u) u.remove();
+})();
+
+// ---------- The Tempo control lives in the Beat making folder ----------
+(function tempoIntoBeatFolder() {
+  const lab = $('bpm') && $('bpm').closest('label');
+  const beatFit = document.querySelector('#side details .fitems');
+  if (!lab || !beatFit) return;
+  beatFit.append(lab);
 })();
 </script>
 </body>
