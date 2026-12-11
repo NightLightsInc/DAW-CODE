@@ -1098,6 +1098,8 @@ function refreshBeat() {
 }
 function buildBeat() {
   refreshKit();
+  // A rack row that holds a kit sound takes that sound's name, so imported sounds show up by name everywhere (piano roll included)
+  VOICES.forEach((v, r) => { const s2 = curSlots()[r]; if (s2 && s2.name && !v.kind) v.name = s2.name; });
   const box = $('beat'); box.innerHTML = '';
   const slots = curSlots();
   let lastCat = null;
@@ -1325,7 +1327,50 @@ function saveKit() {
   saveFile(makeZip([{ name: 'kit.json', data: new TextEncoder().encode(JSON.stringify(data)) }]), safe + '.nlkit.zip');
   kitMsg('Kit saved');
 }
+// Reads the files inside a zip (stored, as the kit builder makes them)
+async function readZipEntries(file) {
+  const buf = await file.arrayBuffer(), dv = new DataView(buf), u8 = new Uint8Array(buf);
+  const out = []; let off = 0;
+  while (off + 30 <= u8.length && dv.getUint32(off, true) === 0x04034b50) {
+    const method = dv.getUint16(off + 8, true), usize = dv.getUint32(off + 22, true);
+    const nlen = dv.getUint16(off + 26, true), elen = dv.getUint16(off + 28, true);
+    const name = new TextDecoder().decode(u8.subarray(off + 30, off + 30 + nlen));
+    const start = off + 30 + nlen + elen;
+    if (method !== 0) throw new Error('compressed zips are not supported');
+    if (!name.endsWith('/')) out.push({ name, data: u8.subarray(start, start + usize) });
+    off = start + usize;
+  }
+  return out;
+}
+// A sample pack zip (sounds in folders, as the kit builder makes them): each sound goes on its own rack row
+async function openSamplePack(zipName, entries) {
+  init();
+  const audio = entries.filter(e => /\.(mp3|wav|ogg|flac|aif|aiff|m4a)$/i.test(e.name));
+  if (!audio.length) { kitMsg('That zip has no sounds in it.'); return; }
+  const sounds = [];
+  for (const e of audio) {
+    try {
+      const buf = await ctx.decodeAudioData(e.data.slice().buffer);
+      const parts = e.name.split('/');
+      const base = parts[parts.length - 1].replace(/\.[^.]+$/, '').replace(/_/g, ' ');
+      const folder = parts.length > 1 ? parts[parts.length - 2].replace(/_/g, ' ') : '';
+      sounds.push({ name: folder ? folder + ' - ' + base : base, buf });
+    } catch (err) { /* a file the browser cannot read is skipped */ }
+  }
+  if (!sounds.length) { kitMsg('None of the sounds in that zip could be read.'); return; }
+  while (VOICES.length < sounds.length) addChannel();
+  const slots = VOICES.map((_, r) => sounds[r] ? { name: sounds[r].name, root: midiFreq(60), buf: sounds[r].buf } : null);
+  kits.push({ name: zipName.replace(/\.zip$/i, '') || 'Imported kit', slots });
+  kitIdx = kits.length - 1;
+  buildBeat();
+  kitMsg(sounds.length + ' sounds imported from ' + zipName + '.');
+}
 async function openKit(file) {
+  if (/\.zip$/i.test(file.name)) {
+    let entries = null;
+    try { entries = await readZipEntries(file); } catch (err) { kitMsg('That zip could not be read.'); return; }
+    if (!entries.some(e => e.name.replace(/^.*\//, '') === 'kit.json')) return openSamplePack(file.name, entries);
+  }
   init();
   try {
     const data = JSON.parse(await readKitText(file));
