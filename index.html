@@ -594,9 +594,8 @@ main{grid-column:2;grid-row:2;min-width:0;min-height:0;overflow:auto;display:fle
       <button id="addGuitar">Guitars</button>
       <button id="addChannel">Add channel</button>
       <button id="saveKit">Save kit</button>
-      <label class="btn" for="kitFolder">Add kit from computer</label>
       <label class="btn" for="presetJson">Import preset</label>
-      <label class="btn" for="kitJson">Open kit</label>
+      <label class="btn" for="kitJson">Import kit zip</label>
       <span id="kitMsg"></span>
     </div>
     <div id="beat"></div>
@@ -608,7 +607,6 @@ main{grid-column:2;grid-row:2;min-width:0;min-height:0;overflow:auto;display:fle
     <input id="kitFiles" type="file" accept="audio/*,video/*,.wav,.mp3,.ogg,.oga,.opus,.flac,.m4a,.aac,.aif,.aiff,.caf,.webm,.mp4,.mov,.mka,.wma" multiple hidden>
     <input id="voiceFile" type="file" accept="audio/*,video/*,.wav,.mp3,.ogg,.oga,.opus,.flac,.m4a,.aac,.aif,.aiff,.caf,.webm,.mp4,.mov,.mka,.wma" hidden>
     <input id="kitJson" type="file" accept=".zip,.json,application/zip,application/json" hidden>
-    <input id="kitFolder" type="file" accept="audio/*,video/*,.wav,.mp3,.ogg,.oga,.opus,.flac,.m4a,.aac,.aif,.aiff,.caf,.webm,.mp4,.mov,.mka,.wma" webkitdirectory multiple hidden>
     <input id="presetJson" type="file" accept=".json,application/json" hidden>
     <div class="bar">
       <button id="clear">Clear beat</button>
@@ -3017,12 +3015,6 @@ $('beat').addEventListener('drop', e => {
   }
   const files = [...e.dataTransfer.files].filter(f => /audio/.test(f.type) || /\.(wav|mp3|ogg|flac|m4a|aiff?)$/i.test(f.name));
   if (files.length) loadMany(files, row ? +row.dataset.r : 0);
-});
-$('kitFolder').addEventListener('change', e => {
-  const files = e.target.files;
-  const label = files[0] && files[0].webkitRelativePath ? files[0].webkitRelativePath.split('/')[0] : 'Imported kit';
-  addKitFromFiles(files, label);
-  e.target.value = '';
 });
 $('beat').addEventListener('dragstart', e => {
   const g = e.target.closest('.grip'); if (!g) return;
@@ -5983,7 +5975,7 @@ function applyBeatPreset(b) {
   const folderTab = txt => [...document.querySelectorAll('#folderBar button')].find(b => b.textContent.trim() === txt);
   const defs = [
     { key: 'beatPreset', text: 'Preset imports: press Import preset to load a preset file you saved.', get: () => labelNamed('Import preset') },
-    { key: 'beatKit', text: 'Kit imports: press Open kit to load a kit you saved, or Add kit from computer to build one from your own audio files.', get: () => labelNamed('Open kit') },
+    { key: 'beatKit', text: 'Kit imports: press Import kit zip to load a kit zip, such as one from the kit builder.', get: () => labelNamed('Import kit zip') },
     { key: 'mixPreset', text: 'Preset imports are in the Presets folder: press Import preset file there to load a preset onto a track. Kit imports are in Beat making.', get: () => folderTab('Presets') },
     { key: 'roll', text: 'Press Roll to use this instrument in the piano roll. Then click the grid to write its notes.', get: () => rollTarget }
   ];
