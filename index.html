@@ -5220,6 +5220,7 @@ function makeKnob(r) {
     k.setAttribute('aria-valuenow', r.value);
     k.title = (r.getAttribute('aria-label') || '') + ': ' + r.value;
   };
+  r.addEventListener('nlsync', sync);
   const setV = v => {
     const min = +r.min, max = +r.max, st = +r.step || 0;
     let x = Math.min(max, Math.max(min, v));
@@ -7507,128 +7508,176 @@ document.addEventListener('keydown', e => {
 .lane.sel .hdr::after{content:"SELECTED";position:absolute;top:3px;right:4px;font-size:9px;font-weight:800;padding:1px 5px;border-radius:3px;background:#fff;color:#1a0f2e;pointer-events:none}
 .lane.sel .body::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:3;background:color-mix(in srgb,var(--lamp) 13%,transparent);border-block:3px solid var(--lamp)}
 /* Pop-outs */
-:where(.nlTop){margin:0;inset:auto;width:auto;height:auto}
-:where(.nlPopped){margin:0;border:0;padding:0;color:inherit;background-color:var(--panel,#160d28)}
-.nlFrame{position:fixed;margin:0;inset:auto;padding:0;overflow:hidden;background:#160d28;color:#fff;border:2px solid var(--lamp);border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.6)}
-.nlHead{display:flex;align-items:center;justify-content:space-between;gap:6px;height:28px;padding:0 4px 0 10px;cursor:move;touch-action:none;user-select:none;font-weight:700;font-size:12px;white-space:nowrap}
+.nlFrame{position:fixed;display:flex;flex-direction:column;box-sizing:border-box;overflow:hidden;background:#160d28;color:#fff;border:2px solid var(--lamp);border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.6)}
+.nlHead{flex:none;display:flex;align-items:center;justify-content:space-between;gap:6px;height:28px;padding:0 4px 0 10px;cursor:move;touch-action:none;user-select:none;font-weight:700;font-size:12px;white-space:nowrap}
 .nlHead span{overflow:hidden;text-overflow:ellipsis}.nlHead button{padding:0 8px;font-size:12px}
+.nlBody{flex:1;min-height:0;overflow:auto;margin-bottom:14px}
+.nlGhost.nlGhost.nlGhost{display:contents!important}
+.nlBody .nlPopped:not(.knob){position:static!important;width:100%!important;min-width:0!important;max-width:none!important;max-height:none!important;margin:0!important;box-sizing:border-box}
+.nlBody #arr.nlPopped{height:100%!important}
+.nlBody .knob{margin:6px auto 0}
+.nlValue{text-align:center;font-size:12px;padding-top:8px}
 .nlGrip{position:absolute;right:0;bottom:0;width:22px;height:16px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 45%,var(--lamp) 45%)}
 .nlHolder{flex:none;align-self:start;padding:6px 10px;border:1px dashed var(--lamp);border-radius:8px;font-size:12px;opacity:.75;cursor:pointer}
+.nlKnobHolder{align-self:center;padding:2px 6px}
 #ctxMenu{margin:0;right:auto;bottom:auto;max-height:90vh;overflow-y:auto;color:inherit}
 .lyricpop{max-width:98vw!important;max-height:95vh!important;min-width:140px!important;min-height:90px!important;resize:both;overflow:auto}
 </style>
 <script>
 (function popOuts() {
-  const menu = document.getElementById('ctxMenu');
-  if (!menu || !HTMLElement.prototype.showPopover) return;   // needs a current browser
-  // Everything that can be popped out, smallest pieces first
+  const menu = $('ctxMenu');
+  if (!menu) return;
   const PARTS = [['#mixTools','Mix tools'],['#mixer','Mixer'],['#fxBox','Effects'],['details.folder',''],['#side','Side panel'],
     ['.filetools','File tools'],['.transport','Transport'],['.brand','Logo'],['.edittools','Edit tools'],['#arr','Timeline'],
     ['#kitbar','Kit bar'],['#beat','Beat grid'],['#synthEd','Synth editor'],['#rollSec','Piano roll'],['section.beat .bar','Bottom bar'],['section.beat','Beat section']];
-  const open = new Map();
-  const top = el => { try { el.popover = 'manual'; if (el.matches(':popover-open')) el.hidePopover(); el.showPopover(); } catch (e) {} };
-  const css = (el, o) => { for (const k in o) el.style.setProperty(k, o[k], 'important'); };
-
+  const open = new Set();
+  let z = 8500;
+  const make = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls; if (text) e.textContent = text; return e; };
+  const front = p => {
+    if (+p.frame.style.zIndex === z) return;
+    if (z >= 8590) { z = 8500; [...open].sort((a, b) => a.frame.style.zIndex - b.frame.style.zIndex).forEach(o => { o.frame.style.zIndex = ++z; }); }
+    p.frame.style.zIndex = ++z;
+  };
   function place(p) {
-    p.w = Math.max(140, Math.min(p.w, innerWidth));
-    p.h = Math.max(80, Math.min(p.h, innerHeight));
+    p.w = Math.max(p.knob ? 110 : 160, Math.min(p.w, innerWidth));
+    p.h = Math.max(100, Math.min(p.h, innerHeight));
     p.x = Math.max(80 - p.w, Math.min(p.x, innerWidth - 80));
     p.y = Math.max(0, Math.min(p.y, innerHeight - 30));
-    css(p.frame, { left: p.x + 'px', top: p.y + 'px', width: p.w + 'px', height: p.h + 'px' });
-    css(p.el, { position: 'fixed', left: p.x + 2 + 'px', top: p.y + 30 + 'px', right: 'auto', bottom: 'auto',
-      width: p.w - 4 + 'px', height: p.h - 48 + 'px', 'min-width': '0', 'min-height': '0', 'max-width': 'none', 'max-height': 'none',
-      margin: '0', overflow: 'auto', 'box-sizing': 'border-box', transform: 'none' });
-  }
-  function front(p) {
-    const s = [p.el.scrollLeft, p.el.scrollTop];
-    top(p.frame); top(p.el);
-    p.el.scrollLeft = s[0]; p.el.scrollTop = s[1];
+    Object.assign(p.frame.style, { left: p.x + 'px', top: p.y + 'px', width: p.w + 'px', height: p.h + 'px' });
+    if (p.knob) {   // the knob grows and shrinks with its window
+      const d = Math.max(24, Math.min(p.w - 30, p.h - 76)) + 'px';
+      p.el.style.width = d; p.el.style.height = d;
+    }
   }
   function drag(handle, p, move) {
     handle.addEventListener('pointerdown', e => {
       if (e.button || e.target.closest('button')) return;
-      e.preventDefault(); front(p);
+      e.preventDefault();
       const s = { mx: e.clientX, my: e.clientY, x: p.x, y: p.y, w: p.w, h: p.h };
       handle.setPointerCapture(e.pointerId);
-      const on = ev => { move(p, s, ev.clientX - s.mx, ev.clientY - s.my); place(p); };
+      const on = ev => { move(s, ev.clientX - s.mx, ev.clientY - s.my); place(p); };
       const off = () => {
         handle.removeEventListener('pointermove', on); handle.removeEventListener('lostpointercapture', off);
-        window.dispatchEvent(new Event('resize'));   // lets canvases redraw at the new size
+        window.dispatchEvent(new Event('resize'));
       };
       handle.addEventListener('pointermove', on); handle.addEventListener('lostpointercapture', off);
     });
   }
-  function popOut(el, name) {
-    if (open.has(el)) return front(open.get(el));
-    const r = el.getBoundingClientRect(), n = open.size;
-    for (let d = el; d; d = d.parentElement) if (d.tagName === 'DETAILS') d.open = true;
-    const holder = document.createElement('div'); holder.className = 'nlHolder';
-    holder.textContent = name + ' is popped out. Click to put it back.';
-    el.before(holder);
-    const frame = document.createElement('div'); frame.className = 'nlFrame';
-    const head = document.createElement('div'); head.className = 'nlHead';
-    const title = document.createElement('span'); title.textContent = name;
-    const close = document.createElement('button'); close.type = 'button'; close.textContent = 'Put back';
-    const grip = document.createElement('div'); grip.className = 'nlGrip'; grip.title = 'Drag to resize';
-    head.append(title, close); frame.append(head, grip); document.body.append(frame);
-    const arr = document.getElementById('arr').getBoundingClientRect();
-    const p = { el, frame, holder, style: el.getAttribute('style'), x: arr.left + 30 + n * 28, y: arr.top + 20 + n * 28,
-      w: Math.min(Math.max(r.width, 260), innerWidth * .7), h: Math.min(Math.max(r.height + 48, 160), innerHeight * .7) };
-    open.set(el, p);
-    el.classList.add('nlPopped');
-    place(p); front(p);
-    drag(head, p, (p, s, dx, dy) => { p.x = s.x + dx; p.y = s.y + dy; });
-    drag(grip, p, (p, s, dx, dy) => { p.w = s.w + dx; p.h = s.h + dy; });
-    close.onclick = holder.onclick = () => putBack(el);
-    window.dispatchEvent(new Event('resize'));
+  // Empty stand-ins for the piece's old parents, so it keeps the same styling inside its window
+  function shell(el, body) {
+    const chain = [];
+    for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) chain.unshift(a);
+    return chain.reduce((into, a) => {
+      const g = document.createElement(a.tagName === 'DETAILS' ? 'div' : a.tagName);
+      g.className = a.className; g.classList.remove('collapsed'); g.classList.add('nlGhost');
+      if (g.classList.contains('side')) g.classList.add('expanded');
+      into.append(g); return g;
+    }, body);
   }
-  function putBack(el) {
-    const p = open.get(el); if (!p) return;
-    try { el.hidePopover(); } catch (e) {}
-    el.removeAttribute('popover'); el.classList.remove('nlPopped');
-    if (p.style === null) el.removeAttribute('style'); else el.setAttribute('style', p.style);
-    p.frame.remove(); p.holder.remove(); open.delete(el);
-    window.dispatchEvent(new Event('resize'));
-  }
+  const knobKey = r => r.id || JSON.stringify([{ ...r.dataset, knob: 0 }, r.getAttribute('aria-label')]);
+  const nameOfKnob = k => {
+    const r = k.nextElementSibling, lab = k.closest('label, .ctl');
+    return (lab && lab.textContent.trim().slice(0, 30)) || r?.getAttribute('aria-label') || r?.title || 'Knob';
+  };
 
-  // Keep the right-click menu and the app's other floating windows above the pop-outs
-  new MutationObserver(() => {
-    if (!menu.hidden) top(menu); else if (menu.matches(':popover-open')) menu.hidePopover();
-  }).observe(menu, { attributes: true, attributeFilter: ['hidden'] });
-  new MutationObserver(list => list.forEach(m => m.addedNodes.forEach(x => {
-    if (x.nodeType === 1 && x.matches('.lyricpop,.fxwin,.rollwin,.eqfull,.leavemodal,.nlerrtoast')) { x.classList.add('nlTop'); top(x); }
-  }))).observe(document.body, { childList: true });
+  function popOut(el, name) {
+    const r = el.getBoundingClientRect(), knob = el.classList.contains('knob');
+    const frame = make('div', 'nlFrame'), head = make('div', 'nlHead'), body = make('div', 'nlBody'), grip = make('div', 'nlGrip');
+    const close = make('button', '', 'Put back'); close.type = 'button';
+    head.append(make('span', '', name), close); frame.append(head, body, grip);
+    const holder = make('div', knob ? 'nlHolder nlKnobHolder' : 'nlHolder', knob ? '↗' : name + ' is popped out. Click to put it back.');
+    holder.title = 'Click to put ' + name + ' back';
+    const a = $('arr').getBoundingClientRect(), n = open.size % 8;
+    const p = { el, knob, frame, holder, style: el.getAttribute('style'), x: a.left + 30 + n * 30, y: a.top + 20 + n * 30,
+      w: knob ? 140 : Math.min(Math.max(r.width, 280), innerWidth * .7), h: knob ? 160 : Math.min(Math.max(r.height + 44, 180), innerHeight * .7) };
+    if (knob) { p.input = el.nextElementSibling; p.key = knobKey(p.input); p.value = make('div', 'nlValue'); }
+    if (el.tagName === 'DETAILS') el.open = true;
+    el.before(holder);
+    document.body.append(frame);
+    p.slot = shell(holder, body);
+    p.slot.append(el);
+    if (knob) body.append(p.value);
+    el.classList.add('nlPopped');
+    open.add(p); place(p); front(p); keep(p);
+    frame.addEventListener('pointerdown', () => front(p), true);
+    body.addEventListener('click', e => { if (e.target.closest('summary') && e.target.closest('summary').parentElement === p.el) e.preventDefault(); });
+    drag(head, p, (s, dx, dy) => { p.x = s.x + dx; p.y = s.y + dy; });
+    drag(grip, p, (s, dx, dy) => { p.w = s.w + dx; p.h = s.h + dy; });
+    close.onclick = holder.onclick = () => putBack(p);
+    window.dispatchEvent(new Event('resize'));
+  }
+  function putBack(p) {
+    const el = p.el;
+    el.classList.remove('nlPopped');
+    if (p.style === null) el.removeAttribute('style'); else el.setAttribute('style', p.style);
+    if (p.knob && p.input.isConnected) { p.input.before(el); p.input.dispatchEvent(new Event('nlsync')); }
+    else if (p.holder.isConnected) p.holder.before(el);
+    if (p.knob) { el.style.width = el.style.height = ''; }
+    p.holder.remove(); p.frame.remove(); open.delete(p);
+    window.dispatchEvent(new Event('resize'));
+  }
+  // Keeps a popped-out piece showing, whatever the folders and tabs do behind it
+  function keep(p) {
+    if (p.knob) {
+      if (!p.input.isConnected) {   // that part of the screen was redrawn: take the new copy of the knob
+        const next = [...document.querySelectorAll('input[type=range][data-knob]')].find(i => knobKey(i) === p.key);
+        const k = next?.previousElementSibling;
+        if (!k?.classList.contains('knob')) { p.el.remove(); p.frame.remove(); p.holder.remove(); open.delete(p); return; }
+        p.el.remove(); p.holder.remove(); k.before(p.holder); p.slot.append(k); k.classList.add('nlPopped');
+        p.el = k; p.input = next; p.style = null; place(p);
+      }
+      p.value.textContent = p.input.value;
+      return;
+    }
+    const el = p.el;
+    if (el.parentNode !== p.slot) p.slot.append(el);
+    if (el.hidden) el.hidden = false;
+    if (el.tagName === 'DETAILS' && !el.open) el.open = true;
+    if (getComputedStyle(el).display === 'none') el.style.setProperty('display', 'block', 'important');
+  }
+  setInterval(() => open.forEach(keep), 150);
 
   const item = (label, fn) => {
-    const b = document.createElement('button'); b.type = 'button'; b.className = 'ctxitem'; b.textContent = label;
+    const b = make('button', 'ctxitem', label); b.type = 'button';
     b.setAttribute('role', 'menuitem'); b.onclick = () => { menu.hidden = true; fn(); };
     return b;
   };
+  const show = e => {
+    menu.hidden = false;
+    menu.style.left = Math.max(8, Math.min(e.clientX, innerWidth - menu.offsetWidth - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(e.clientY, innerHeight - menu.offsetHeight - 8)) + 'px';
+  };
+  // Knobs get their own short menu, ahead of anything else under the pointer
+  window.addEventListener('contextmenu', e => {
+    const k = e.target.closest?.('.knob');
+    if (!k) return;
+    e.preventDefault(); e.stopPropagation();
+    const p = [...open].find(o => o.el === k), name = nameOfKnob(k);
+    menu.innerHTML = '';
+    menu.append(p ? item('Put back ' + name, () => putBack(p)) : item('Pop out ' + name + ' knob', () => popOut(k, name)));
+    show(e);
+  }, true);
   document.addEventListener('contextmenu', e => {
     const path = e.composedPath().filter(x => x instanceof Element);
     if (path.includes(menu)) return e.preventDefault();
-    const own = e.defaultPrevented;                    // the timeline or piano roll already built its menu
+    const own = e.defaultPrevented;
     if (own && menu.hidden) return;
-    if (!own && path[0].matches('textarea,input[type=text],input:not([type])')) return;   // keep copy and paste
+    if (!own && path[0].matches('textarea,input[type=text],input:not([type])')) return;
     const items = [], seen = new Set();
-    const frameOf = [...open.values()].find(p => path.includes(p.frame));
     PARTS.forEach(([sel, label]) => path.forEach(el => {
-      if (!el.matches(sel) || seen.has(el)) return;
+      if (el.classList.contains('nlGhost') || !el.matches(sel) || seen.has(el)) return;
       seen.add(el);
       const name = label || el.querySelector('summary')?.textContent.trim() || 'Panel';
-      items.push(open.has(el) ? item('Put back ' + name, () => putBack(el)) : item('Pop out ' + name, () => popOut(el, name)));
+      const p = [...open].find(o => o.el === el);
+      items.push(p ? item('Put back ' + name, () => putBack(p)) : item('Pop out ' + name, () => popOut(el, name)));
     }));
-    if (frameOf) items.push(item('Put this back', () => putBack(frameOf.el)));
-    if (open.size) items.push(item('Put everything back', () => [...open.keys()].forEach(putBack)));
+    if (open.size) items.push(item('Put everything back', () => [...open].reverse().forEach(putBack)));
     if (!own) {
       if (window.nlOpenLyrics) items.push(item('Pop out teleprompter', window.nlOpenLyrics));
       if (!items.length) return;
       menu.innerHTML = ''; e.preventDefault();
     }
-    menu.append(...items);
-    menu.hidden = false;
-    menu.style.left = Math.max(8, Math.min(e.clientX, innerWidth - menu.offsetWidth - 8)) + 'px';
-    menu.style.top = Math.max(8, Math.min(e.clientY, innerHeight - menu.offsetHeight - 8)) + 'px';
+    menu.append(...items); show(e);
   });
 })();
 </script>
@@ -7645,7 +7694,7 @@ header .knob,#folderBar .knob{width:24px;height:24px}
 header select,#folderBar select{padding:1px 4px!important;font-size:10.5px!important}
 </style>
 <style>
-.nlBox{position:fixed;z-index:8500;pointer-events:none;border:2px solid #7fd3ff;background:rgba(127,211,255,.18)}
+.nlBox{position:fixed;z-index:8600;pointer-events:none;border:2px solid #7fd3ff;background:rgba(127,211,255,.18)}
 .nlSelBar{position:fixed;z-index:8550;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:8px;align-items:center;padding:6px 10px;border:1px solid #7fd3ff;border-radius:10px;background:#160d28;color:#fff;font-size:12px;white-space:nowrap}
 .nlSelBar[hidden],.nlBox[hidden]{display:none}
 </style>
