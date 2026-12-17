@@ -7950,5 +7950,17 @@ header select,#folderBar select{padding:1px 4px!important;font-size:10.5px!impor
 .fxcard.nlFxOff > :not(.fxtop){filter:grayscale(1);opacity:.4}
 .fxcard.nlFxOff strong{opacity:.5}
 </style>
+<style>
+#nlVersion{display:inline-block!important;order:-1;padding:1px 8px;border:1px solid var(--lamp);border-radius:999px;font-size:11px;font-weight:800;white-space:nowrap}
+</style>
+<script>
+// Version shown in the top left. Raise this number with every update.
+const NL_VERSION = '1.0';
+{
+  const tag = document.createElement('span');
+  tag.id = 'nlVersion'; tag.textContent = 'v' + NL_VERSION; tag.title = 'NTL Studios version ' + NL_VERSION;
+  (document.getElementById('folderBar') || document.querySelector('header')).prepend(tag);
+}
+</script>
 </body>
 </html>
