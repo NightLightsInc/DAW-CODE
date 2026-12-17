@@ -571,6 +571,12 @@ main{grid-column:2;grid-row:2;min-width:0;min-height:0;overflow:auto;display:fle
       <label class="ctl">Keep vibrato <input id="atVib" type="range" min="0" max="100" value="0"> %</label>
       <label class="ctl">Dry/Wet <input id="atMix" type="range" min="0" max="100" value="100"> %</label>
       <label class="ctl">Output <input id="atGain" type="range" min="-12" max="12" step="0.5" value="0"> dB</label>
+      <label class="ctl">Style <select id="atStyle"><option value="">Custom</option><option value="100,180,40,60">Natural</option><option value="100,40,0,0">Pop</option><option value="100,0,0,0">Hard tune</option></select></label>
+      <label class="ctl">Transpose <input id="atShift" type="range" min="-12" max="12" step="1" value="0"> semitones</label>
+      <label class="ctl">Fine tune <input id="atFine" type="range" min="-100" max="100" step="1" value="0"> cents</label>
+      <label class="ctl">Add vibrato <input id="atAddVib" type="range" min="0" max="100" step="1" value="0"> cents</label>
+      <label class="ctl">Vibrato speed <input id="atVibRate" type="range" min="2" max="10" step="0.1" value="5"> Hz</label>
+      <div class="ctl" id="atNotes" style="flex-wrap:wrap">Only these notes: <label><input type="checkbox" value="0">C</label> <label><input type="checkbox" value="1">C#</label> <label><input type="checkbox" value="2">D</label> <label><input type="checkbox" value="3">D#</label> <label><input type="checkbox" value="4">E</label> <label><input type="checkbox" value="5">F</label> <label><input type="checkbox" value="6">F#</label> <label><input type="checkbox" value="7">G</label> <label><input type="checkbox" value="8">G#</label> <label><input type="checkbox" value="9">A</label> <label><input type="checkbox" value="10">A#</label> <label><input type="checkbox" value="11">B</label> </div>
       <button id="atBtn">Set autotune</button>
     </span>
   </div>
@@ -2332,7 +2338,32 @@ function mkPitchShift(input, out, gain) {
     wet.gain.value = mix; dry.gain.value = 1 - mix;
   };
 }
+// Advanced controls that every effect gets: [name, label, start, min, max, step]
+const FX_MORE = [['xIn','Input (dB)',0,-24,24,.5], ['xPre','Pre-delay (ms)',0,0,500,1], ['xLow','Low cut (Hz)',20,20,2000,5],
+  ['xHigh','High cut (Hz)',20000,500,20000,100], ['xPan','Effect pan',0,-1,1,.05], ['xDepth','Wobble depth',0,0,1,.01],
+  ['xRate','Wobble speed (Hz)',4,.1,20,.1], ['xAmt','Effect amount',1,0,1,.01], ['xOut','Output (dB)',0,-24,24,.5]];
 function mkFx(type, p) {
+  const core = mkFxCore(type, p), node = () => ctx.createGain();
+  const input = node(), out = node(), drive = node(), dry = node(), trem = node(), wet = node(), level = node();
+  const pre = ctx.createDelay(0.5), low = ctx.createBiquadFilter(), high = ctx.createBiquadFilter(), pan = ctx.createStereoPanner();
+  const lfo = ctx.createOscillator(), depth = node();
+  low.type = 'highpass'; high.type = 'lowpass'; low.Q.value = high.Q.value = -3;
+  wet.channelCount = 2; wet.channelCountMode = 'explicit';
+  input.connect(drive); drive.connect(pre); pre.connect(core.in);
+  core.out.connect(low); low.connect(high); high.connect(trem); trem.connect(wet); wet.connect(pan); pan.connect(level); level.connect(out);
+  input.connect(dry); dry.connect(out);
+  lfo.connect(depth); depth.connect(trem.gain); lfo.start();
+  const shared = q => {
+    const v = Object.fromEntries(FX_MORE.map(m => [m[0], q[m[0]] ?? m[2]]));
+    drive.gain.value = Math.pow(10, v.xIn / 20); pre.delayTime.value = v.xPre / 1000;
+    low.frequency.value = v.xLow; high.frequency.value = v.xHigh; pan.pan.value = v.xPan;
+    trem.gain.value = 1 - v.xDepth / 2; depth.gain.value = v.xDepth / 2; lfo.frequency.value = v.xRate;
+    wet.gain.value = v.xAmt; dry.gain.value = 1 - v.xAmt; level.gain.value = Math.pow(10, v.xOut / 20);
+  };
+  shared(p);
+  return { type, in: input, out, n: core.n, set: q => { core.set(q); shared(q); } };
+}
+function mkFxCore(type, p) {
   const inN = ctx.createGain(), out = ctx.createGain(), n = {};
   const filt = (t, f) => { const b = ctx.createBiquadFilter(); b.type = t; b.frequency.value = f; return b; };
   const gain = v => { const g = ctx.createGain(); g.gain.value = v; return g; };
@@ -2558,7 +2589,12 @@ function renderFxList(box, tr) {
     p.textContent = 'No effects on this track yet. Pick one above and press Add effect.';
     list.append(p);
   }
-  tr.fx.forEach((f, idx) => { const b = mkBtn(FX_DEFS[f.type].name + (f.off ? ' (muted)' : ''), 'fxpick', false); b.dataset.i = idx; list.append(b); });
+  tr.fx.forEach((f, idx) => {
+    const row = document.createElement('div'); row.className = 'fxpickrow';
+    const b = mkBtn(FX_DEFS[f.type].name + (f.off ? ' (muted)' : ''), 'fxpick', false); b.dataset.i = idx;
+    const pop = mkBtn('Pop out', 'fxpop', false); pop.dataset.i = idx;
+    row.append(b, pop); list.append(row);
+  });
   box.append(list);
 }
 function renderFx() {
@@ -2582,10 +2618,11 @@ function renderFx() {
     const top = document.createElement('div'); top.className = 'fxtop';
     const t = document.createElement('strong'); t.textContent = def.name;
     const up = mkBtn('Up', 'fxup', false), dn = mkBtn('Down', 'fxdown', false), del = mkBtn('Remove', 'fxdel', false);
+    const pop = mkBtn('Pop out', 'fxpop', false);
     const mute = mkBtn(f.off ? 'Unmute effect' : 'Mute effect', 'fxmute', !!f.off);
-    [mute, up, dn, del].forEach(b => { b.dataset.i = idx; });
+    [mute, up, dn, del, pop].forEach(b => { b.dataset.i = idx; });
     top.style.flexWrap = 'wrap';
-    top.append(t, mute, up, dn, del); card.append(top);
+    top.append(t, mute, pop, up, dn, del); card.append(top);
     if (f.off) card.classList.add('nlFxOff');
     if (f.type === 'eq') { const fs = mkBtn('Full screen', 'eqfull', false); fs.addEventListener('click', () => openEqFull(idx)); top.insertBefore(fs, up); }
     if (f.type === 'eq') { const cv = document.createElement('canvas'); cv.className = 'eqc'; cv.width = 220; cv.height = 130; cv.dataset.fxi = idx; card.append(cv); drawEq(cv, f.p); }
@@ -2594,7 +2631,7 @@ function renderFx() {
       const lab = document.createElement('label'); lab.className = 'fxp';
       const s = document.createElement('span'); s.textContent = FX_LABELS[k];
       const inp = document.createElement('input');
-      inp.type = 'range'; inp.min = min; inp.max = max; inp.step = step; inp.value = f.p[k];
+      inp.type = 'range'; inp.min = min; inp.max = max; inp.step = step; inp.value = f.p[k] ?? def.p[k];
       inp.dataset.fxi = idx; inp.dataset.fxk = k; inp.setAttribute('aria-label', def.name + ' ' + FX_LABELS[k]);
       lab.append(s, inp); card.append(lab);
     });
@@ -2878,6 +2915,7 @@ function saveTrack() {
 $('fxBox').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   const tr = tracks[fxSel], act = b.dataset.act;
+  if (act === 'fxpop') { const f = tr.fx[+b.dataset.i]; if (f && window.nlPopFx) window.nlPopFx(tr, f); return; }
   if (act === 'fxpick') { fxOnly = +b.dataset.i; renderFx(); return; }
   if (act === 'fxback') { fxOnly = null; renderFx(); return; }
   if (act === 'fxadd') { const type = $('fxAddSel').value; tr.fx.push({ type, p: { ...FX_DEFS[type].p } }); }
@@ -3504,7 +3542,7 @@ function renderDraft() {
       const lab = document.createElement('label'); lab.className = 'fxp';
       const sp = document.createElement('span'); sp.textContent = FX_LABELS[k];
       const inp = document.createElement('input');
-      inp.type = 'range'; inp.min = min; inp.max = max; inp.step = step; inp.value = f.p[k];
+      inp.type = 'range'; inp.min = min; inp.max = max; inp.step = step; inp.value = f.p[k] ?? def.p[k];
       inp.dataset.pi = idx; inp.dataset.pk2 = k; inp.setAttribute('aria-label', def.name + ' ' + FX_LABELS[k]);
       lab.append(sp, inp); card.append(lab);
     });
@@ -4253,7 +4291,8 @@ function autoTuneMono(x, sr, cfg) {
       ratio[f] = Math.pow(2, smooth * (1 - 0.5 * cfg.humanize));
     }
   }
-  return pvShift(x, f => ratio[Math.min(f, nF - 1)], H, N);
+  const extra = f => Math.pow(2, ((cfg.shift || 0) + (cfg.vibDepth || 0) / 100 * Math.sin(2 * Math.PI * (cfg.vibRate || 5) * f * H / sr)) / 12);
+  return pvShift(x, f => ratio[Math.min(f, nF - 1)] * extra(f), H, N);
 }
 function autoTuneNow() {
   let c = selClip ? findClip(selClip) : null;
@@ -4270,7 +4309,11 @@ function autoTuneNow() {
     amount: +$('atAmt').value / 100, retuneMs: +$('atRetune').value, humanize: +$('atHum').value / 100,
     clarity: +$('atClarity').value, minHz: +$('atMin').value, maxHz: +$('atMax').value,
     grain: +$('atGrain').value, vib: +$('atVib').value / 100,
-    allowed: semi => SCALES[name].includes((((semi - key) % 12) + 12) % 12)
+    shift: +$('atShift').value + +$('atFine').value / 100, vibDepth: +$('atAddVib').value, vibRate: +$('atVibRate').value,
+    allowed: semi => {
+      const picked = [...document.querySelectorAll('#atNotes input:checked')].map(b => +b.value);
+      return picked.length ? picked.includes(((semi % 12) + 12) % 12) : SCALES[name].includes((((semi - key) % 12) + 12) % 12);
+    }
   };
   $('atScale').textContent = 'Key: ' + NOTE_NAMES[key] + ' ' + name;
   kitMsg('Auto-tuning. Long takes take a moment...');
@@ -4498,7 +4541,7 @@ function renderChanFx() {
       const lab = document.createElement('label'); lab.className = 'fxp';
       const sp = document.createElement('span'); sp.textContent = FX_LABELS[k] || k;
       const inp = document.createElement('input');
-      inp.type = 'range'; inp.min = min; inp.max = max; inp.step = step; inp.value = f.p[k];
+      inp.type = 'range'; inp.min = min; inp.max = max; inp.step = step; inp.value = f.p[k] ?? def.p[k];
       inp.dataset.cfxi = idx; inp.dataset.cfxk = k; inp.setAttribute('aria-label', def.name + ' ' + (FX_LABELS[k] || k));
       lab.append(sp, inp); card.append(lab);
     });
@@ -5005,7 +5048,7 @@ function renderMasterFx() {
       const lab = document.createElement('label'); lab.className = 'fxp';
       const sp = document.createElement('span'); sp.textContent = FX_LABELS[k] || k;
       const inp = document.createElement('input');
-      inp.type = 'range'; inp.min = min; inp.max = max; inp.step = step; inp.value = f.p[k];
+      inp.type = 'range'; inp.min = min; inp.max = max; inp.step = step; inp.value = f.p[k] ?? def.p[k];
       inp.dataset.mfxi = idx; inp.dataset.mfxk = k; inp.setAttribute('aria-label', def.name + ' ' + (FX_LABELS[k] || k));
       lab.append(sp, inp); card.append(lab);
     });
@@ -6308,6 +6351,7 @@ function applyBeatPreset(b) {
     const take = takeId ? findClip(takeId) : null;
     if (laneIdx !== null && laneIdx !== undefined && tracks[laneIdx]) {
       menu.append(action('Effects on ' + tracks[laneIdx].name, () => openTrackEffects(laneIdx)));
+      menu.append(action('Add or remove effects', () => { sel = laneIdx; openFxWindow(laneIdx); render(); }));
       menu.append(action('Auto-tune', () => openAtWindow(take && !take.live ? take.id : null)));
       menu.append(action('Piano roll', () => { if (take && take.midi) selClip = take.id; render(); showRollFolder(); }));
       const hr = document.createElement('div'); hr.style.borderTop = '1px solid var(--line)'; hr.style.margin = '4px 0'; menu.append(hr);
@@ -6362,7 +6406,9 @@ function applyBeatPreset(b) {
   function openTrackEffects(i) {
     if (!tracks[i]) return;
     sel = i;
-    openFxWindow(i);
+    const list = tracks[i].fx || [];
+    if (list.length && window.nlPopFx) list.forEach(f => window.nlPopFx(tracks[i], f));
+    else openFxWindow(i);   // nothing to pop out yet: open the list so one can be added
     render();
   }
   $('arr').addEventListener('contextmenu', e => {
@@ -7691,7 +7737,51 @@ document.addEventListener('keydown', e => {
     close.onclick = holder.onclick = () => putBack(p);
     window.dispatchEvent(new Event('resize'));
   }
+  function popFx(tr, f) {
+    const had = [...open].find(o => o.fx === f);
+    if (had) return front(had);
+    const def = FX_DEFS[f.type];
+    const frame = make('div', 'nlFrame'), head = make('div', 'nlHead'), body = make('div', 'nlBody nlFxBody'), grip = make('div', 'nlGrip');
+    const close = make('button', '', 'Close'); close.type = 'button';
+    head.append(make('span', '', def.name + ' · ' + tr.name), close); frame.append(head, body, grip);
+    const apply = () => {
+      const i = (tr.fx || []).indexOf(f), live = tr.bus && tr.bus.fxs[i];
+      if (live && live.type === f.type) live.set(f.p);
+    };
+    const mute = make('button', ''); mute.type = 'button';
+    mute.onclick = () => { f.off = !f.off; if (playing) play(curPos()); renderFx(); };
+    body.append(mute);
+    const sliders = Object.keys(def.r).map(k => {
+      const lab = make('label', 'nlFxRow'), input = make('input', ''), val = make('output', '');
+      const [min, max, step] = def.r[k];
+      Object.assign(input, { type: 'range', min, max, step, value: f.p[k] ?? def.p[k] });
+      input.setAttribute('aria-label', def.name + ' ' + FX_LABELS[k]);
+      input.addEventListener('input', () => { f.p[k] = +input.value; val.textContent = input.value; apply(); });
+      input.addEventListener('change', () => renderFx());
+      lab.append(make('span', '', FX_LABELS[k]), val, input); body.append(lab);
+      return { k, input, val };
+    });
+    const a = $('arr').getBoundingClientRect(), n = [...open].filter(o => o.fx).length;
+    const p = { fx: f, frame, w: 270, h: Math.min(420, innerHeight * .7),
+      x: a.left + 10 + (n % 4) * 280, y: a.top + 10 + Math.floor(n / 4) * 60 };
+    p.sync = () => {
+      if (!tracks.includes(tr) || !(tr.fx || []).includes(f)) return putBack(p);   // the effect was removed
+      mute.textContent = f.off ? 'Unmute effect' : 'Mute effect';
+      sliders.forEach(({ k, input, val }) => {
+        const v = String(f.p[k] ?? def.p[k]);
+        if (document.activeElement !== input && input.value !== v) { input.value = v; input.dispatchEvent(new Event('nlsync')); }
+        val.textContent = input.value;
+      });
+    };
+    document.body.append(frame); open.add(p); place(p); front(p); p.sync();
+    frame.addEventListener('pointerdown', () => front(p), true);
+    drag(head, p, (st, dx, dy) => { p.x = st.x + dx; p.y = st.y + dy; });
+    drag(grip, p, (st, dx, dy) => { p.w = st.w + dx; p.h = st.h + dy; });
+    close.onclick = () => putBack(p);
+  }
+  window.nlPopFx = popFx;
   function putBack(p) {
+    if (p.fx) { p.frame.remove(); open.delete(p); return; }
     const el = p.el;
     el.classList.remove('nlPopped');
     if (p.style === null) el.removeAttribute('style'); else el.setAttribute('style', p.style);
@@ -7703,6 +7793,7 @@ document.addEventListener('keydown', e => {
   }
   // Keeps a popped-out piece showing, whatever the folders and tabs do behind it
   function keep(p) {
+    if (p.fx) return p.sync();
     if (p.knob) {
       if (!p.input.isConnected) {   // that part of the screen was redrawn: take the new copy of the knob
         const next = [...document.querySelectorAll('input[type=range][data-knob]')].find(i => knobKey(i) === p.key);
@@ -7735,7 +7826,15 @@ document.addEventListener('keydown', e => {
   // Knobs get their own short menu, ahead of anything else under the pointer
   window.addEventListener('contextmenu', e => {
     const k = e.target.closest?.('.knob');
-    if (!k) return;
+    if (!k) {
+      const card = e.target.closest?.('.fxcard'), slider = card && card.querySelector('[data-fxi]');
+      const tr = tracks[fxSel], f = slider && tr?.fx[+slider.dataset.fxi];
+      if (!f) return;
+      e.preventDefault(); e.stopPropagation();
+      menu.innerHTML = '';
+      menu.append(item('Pop out ' + FX_DEFS[f.type].name, () => popFx(tr, f)));
+      return show(e);
+    }
     e.preventDefault(); e.stopPropagation();
     const p = [...open].find(o => o.el === k), name = nameOfKnob(k);
     menu.innerHTML = '';
@@ -7992,12 +8091,27 @@ header select,#folderBar select{padding:1px 4px!important;font-size:10.5px!impor
 </style>
 <script>
 // Version shown in the top left. Raise this number with every update.
-const NL_VERSION = '1.2';
+const NL_VERSION = '1.5';
 {
   const tag = document.createElement('span');
   tag.id = 'nlVersion'; tag.textContent = 'v' + NL_VERSION; tag.title = 'NTL Studios version ' + NL_VERSION;
   (document.getElementById('folderBar') || document.querySelector('header')).prepend(tag);
 }
+</script>
+<script>
+(function advancedEffects() {
+  // Add the new sliders to every effect in the list
+  Object.values(FX_DEFS).forEach(def => FX_MORE.forEach(([k, label, start, min, max, step]) => {
+    FX_LABELS[k] = label; def.p[k] = start; def.r[k] = [min, max, step];
+  }));
+  $('atStyle').addEventListener('change', e => {
+    if (!e.target.value) return;
+    e.target.value.split(',').forEach((v, i) => {
+      const input = $(['atAmt', 'atRetune', 'atHum', 'atVib'][i]);
+      input.value = v; input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  });
+})();
 </script>
 </body>
 </html>
