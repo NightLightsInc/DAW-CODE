@@ -2173,6 +2173,8 @@ document.querySelectorAll('[data-show]').forEach(cb => cb.addEventListener('chan
 // ---------- Mixer effects ----------
 let fxSel = 0;
 const FX_DEFS = {
+  chipmunk: { name: 'Chipmunk voice', p: { pitch: 7, mix: 1 }, r: { pitch: [-12, 12, 1], mix: [0, 1, .01] } },
+  demon: { name: 'Demon voice', p: { pitch: -7, mix: 1 }, r: { pitch: [-12, 12, 1], mix: [0, 1, .01] } },
   eq: { name: 'EQ', p: { low: 0, mid: 0, midF: 1000, midQ: 1, high: 0, pts: [] }, r: { low: [-18, 18, .5], mid: [-18, 18, .5], midF: [100, 10000, 10], midQ: [.2, 12, .1], high: [-18, 18, .5] } },
   comp: { name: 'Compressor', p: { thr: -24, ratio: 6, att: .01, rel: .25 }, r: { thr: [-60, 0, 1], ratio: [1, 30, .5], att: [0, .5, .001], rel: [.01, 2, .01] } },
   gate: { name: 'Noise gate', p: { thr: .05 }, r: { thr: [0, .8, .005] } },
@@ -2258,6 +2260,7 @@ function noiseBuffer(kind) {
 }
 function applyFx(fx, p) {
   const n = fx.n;
+  if (n.shift) { n.shift(p); return; }
   switch (fx.type) {
     case 'eq': n.lo.gain.value = p.low; n.mid.frequency.value = p.midF; n.mid.Q.value = p.midQ; n.mid.gain.value = p.mid; n.hi.gain.value = p.high;
       n.x.forEach((flt, i) => { const b = (p.pts || [])[i]; if (b) { flt.frequency.value = b.f; flt.Q.value = b.q; flt.gain.value = b.g; } else flt.gain.value = 0; }); break;
@@ -2301,6 +2304,33 @@ function applyFx(fx, p) {
     case 'dist': if (n.drive !== p.drive) { n.drive = p.drive; n.ws.curve = distCurve(p.drive); } n.tone.frequency.value = p.tone; n.wet.gain.value = p.mix; n.dry.gain.value = 1 - p.mix; break;
     case 'reverb': if (n.decay !== p.decay) { n.decay = p.decay; n.cv.buffer = impulse(p.decay); } n.wet.gain.value = p.mix; n.dry.gain.value = 1 - p.mix * 0.5; break;
   }
+}
+// Moves pitch up or down without changing speed, using two delay lines that take turns
+function mkPitchShift(input, out, gain) {
+  const WIN = 0.08, rate = ctx.sampleRate;
+  const ramp = ctx.createBuffer(1, rate, rate), fade = ctx.createBuffer(1, rate, rate);
+  for (let i = 0; i < rate; i++) {
+    ramp.getChannelData(0)[i] = i / rate;
+    fade.getChannelData(0)[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / rate);
+  }
+  const wet = gain(0), dry = gain(1), sources = [];
+  input.connect(dry); dry.connect(out); wet.connect(out);
+  const taps = [0, 0.5].map(offset => {
+    const delay = ctx.createDelay(1), amp = gain(0), sweep = gain(0);
+    [[ramp, sweep], [fade, amp.gain]].forEach(([buffer, to]) => {
+      const src = ctx.createBufferSource(); src.buffer = buffer; src.loop = true;
+      src.connect(to); src.start(0, offset); sources.push(src);
+    });
+    sweep.connect(delay.delayTime);
+    input.connect(delay); delay.connect(amp); amp.connect(wet);
+    return { delay, sweep };
+  });
+  return q => {
+    const ratio = Math.pow(2, q.pitch / 12), mix = q.pitch ? q.mix : 0;
+    sources.forEach(src => { src.playbackRate.value = Math.abs(1 - ratio) / WIN; });
+    taps.forEach(t => { t.delay.delayTime.value = ratio > 1 ? WIN : 0; t.sweep.gain.value = ratio > 1 ? -WIN : WIN; });
+    wet.gain.value = mix; dry.gain.value = 1 - mix;
+  };
 }
 function mkFx(type, p) {
   const inN = ctx.createGain(), out = ctx.createGain(), n = {};
@@ -2472,6 +2502,7 @@ function mkFx(type, p) {
     n.lfo = ctx.createOscillator(); n.lg = gain(0); n.lfo.connect(n.lg); n.lg.connect(n.f.frequency); n.lfo.start();
     inN.connect(n.f); n.f.connect(out);
   }
+  if (type === 'chipmunk' || type === 'demon') n.shift = mkPitchShift(inN, out, gain);
   if (type === 'haas') {
     inN.channelCount = 2; inN.channelCountMode = 'explicit';
     n.sp = ctx.createChannelSplitter(2); n.mg = ctx.createChannelMerger(2); n.dl = ctx.createDelay(0.05);
@@ -2909,17 +2940,23 @@ async function importZipAsLayers(zip, at) {
   nlBusyStart();
   try {
     const list = await zipAudioFiles(zip), failed = [];
+    let top = -1;
     if (!list.length) { kitMsg('That zip has no audio files in it.'); return; }
     for (const item of list) {
       try {
         const buf = await decodeFile(await item.read());
         const name = item.name.replace(/\.[^.]+$/, '').slice(0, 24);
-        const tr = mkTrack(name);
-        tr.clips.push({ id: uid(), name, start: at, dur: buf.duration, buf, wave: waveOf(buf) });
-        tracks.push(tr); sel = tracks.length - 1;
+        // the highest empty layer comes first; new layers are added at the bottom once those run out
+        let i = tracks.findIndex(t => !t.clips.length);
+        if (i < 0) i = tracks.push(mkTrack(name)) - 1;
+        tracks[i].name = name;
+        tracks[i].clips.push({ id: uid(), name, start: at, dur: buf.duration, buf, wave: waveOf(buf) });
+        if (top < 0) top = i;
       } catch (err) { failed.push(item.name); }
     }
+    if (top >= 0) sel = top;
     render();
+    $('arr').scrollTop = 0;
     if (failed.length) kitMsg('Could not read: ' + failed.join(', '));
   } catch (err) { kitMsg(err.message); }
   finally { nlBusyEnd(); }
@@ -7955,7 +7992,7 @@ header select,#folderBar select{padding:1px 4px!important;font-size:10.5px!impor
 </style>
 <script>
 // Version shown in the top left. Raise this number with every update.
-const NL_VERSION = '1.0';
+const NL_VERSION = '1.2';
 {
   const tag = document.createElement('span');
   tag.id = 'nlVersion'; tag.textContent = 'v' + NL_VERSION; tag.title = 'NTL Studios version ' + NL_VERSION;
