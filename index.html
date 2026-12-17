@@ -8091,7 +8091,7 @@ header select,#folderBar select{padding:1px 4px!important;font-size:10.5px!impor
 </style>
 <script>
 // Version shown in the top left. Raise this number with every update.
-const NL_VERSION = '1.5';
+const NL_VERSION = '1.7';
 {
   const tag = document.createElement('span');
   tag.id = 'nlVersion'; tag.textContent = 'v' + NL_VERSION; tag.title = 'NTL Studios version ' + NL_VERSION;
@@ -8111,6 +8111,311 @@ const NL_VERSION = '1.5';
       input.value = v; input.dispatchEvent(new Event('input', { bubbles: true }));
     });
   });
+})();
+</script>
+<style>
+/* ---------- Radial pie menu (timeline right-click / touch-and-hold) ---------- */
+#nlRadial{position:fixed;inset:0;z-index:8800;pointer-events:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+#nlRadial[hidden]{display:none}
+#nlRadial .rdShade{position:absolute;inset:0;background:radial-gradient(circle at var(--cx) var(--cy),rgba(8,3,18,.62) 0,rgba(8,3,18,.28) 170px,transparent 300px)}
+#nlRadial svg{position:absolute;width:300px;height:300px;overflow:visible;transform-origin:50% 50%;animation:nlRdIn .13s cubic-bezier(.2,.9,.3,1.2)}
+@keyframes nlRdIn{from{opacity:0;transform:scale(.55)}to{opacity:1;transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){#nlRadial svg{animation:none}}
+#nlRadial .rdSlice path{fill:rgba(22,13,36,.95);stroke:var(--line);stroke-width:1.2;transition:fill .08s}
+#nlRadial .rdSlice text{fill:var(--text);text-anchor:middle;pointer-events:none;font-family:inherit}
+#nlRadial .rdIc{font-size:21px;dominant-baseline:central}
+#nlRadial .rdLb{font-size:10.5px;font-weight:700;dominant-baseline:central;letter-spacing:.2px}
+#nlRadial .rdSlice.on path{fill:var(--lamp);stroke:var(--glow);filter:drop-shadow(0 0 8px rgba(224,92,255,.55))}
+#nlRadial .rdSlice.on text{fill:#1a0b2e}
+#nlRadial .rdSlice.off{opacity:.32}
+#nlRadial .rdSlice.off.on path{fill:rgba(22,13,36,.95);stroke:var(--line);filter:none}
+#nlRadial .rdSlice.off.on text{fill:var(--text)}
+#nlRadial .rdHub{fill:rgba(14,8,26,.96);stroke:var(--line);stroke-width:1.2}
+#nlRadial .rdHubTx{fill:var(--dim);font-size:9.5px;font-weight:700;text-anchor:middle;dominant-baseline:central;font-family:inherit}
+#nlRadial .rdHubTx.hot{fill:var(--text)}
+#arr .clip,#arr .body{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+</style>
+<script>
+// Radial pie menu for the timeline. Right-click (or touch and hold) opens a wheel around the pointer.
+// Press, flick toward a slice and let go: up = Split, right = Duplicate, down = Delete, left = Mute.
+// Or let go without moving, and click a slice. "More" turns the wheel to more pages holding everything the old menu had. Alt + right-click still opens the classic menu.
+(function radialMenu() {
+  const RO = 120, RI = 40, GAP = 2.2, C = 150, DEAD = 26, HOLD_MS = 430, SLOP = 10;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const prefOn = () => { try { return localStorage.getItem('nlRadial') !== 'off'; } catch (e) { return true; } };
+  let enabled = prefOn();
+
+  const curTake = () => { const c = hitTake || (null); return c && !c.live ? c : null; };
+  const lanes = () => (typeof trackSet !== 'undefined' && trackSet.size) ? [...trackSet] : [sel];
+  let hitTake = null;
+
+  // Eight slices, clockwise from the top
+  const SL = [
+    { ic: '✂', t: 'Split', run: () => $('splitBtn').click() },
+    { ic: '↻', t: 'Loop take', need: 'take', hint: 'Right-click or hold on a take to loop it.', run: () => { const c = curTake(); setLoop(c.start, c.start + c.dur, true); selClip = c.id; kitMsg('Looping ' + c.name + '. Press Play.'); } },
+    { ic: '❐', t: 'Duplicate', run: () => $('dupTrack').click() },
+    { ic: '✨', t: 'Effects', need: 'track', run: () => { openFxWindow(sel); render(); } },
+    { ic: '🗑', t: 'Delete', run: () => $('delSel').click() },
+    { ic: '⋯', t: 'More', nav: 1 },
+    { ic: '🔇', t: 'Mute', need: 'track', dyn: () => { const tr = tracks[sel]; return tr && tr.mute ? ['🔊', 'Unmute'] : ['🔇', 'Mute']; }, run: () => {
+        const ids = lanes().filter(i => tracks[i]); if (!ids.length) return;
+        const to = !tracks[ids[0]].mute; ids.forEach(i => { tracks[i].mute = to; });
+        render(); kitMsg((ids.length > 1 ? ids.length + ' tracks ' : tracks[ids[0]].name + ' ') + (to ? 'muted.' : 'unmuted.'));
+      } },
+    { ic: '↶', t: 'Undo', run: () => window.nlUndo() }
+  ];
+  const onOff = (id, name) => () => { const b = $(id); return [b && b.checked ? '✔' : '○', name + (b && b.checked ? ' on' : ' off')]; };
+  const flip = (id, name) => () => { const b = $(id); if (!b) return; b.checked = !b.checked; b.dispatchEvent(new Event('change')); kitMsg(name + ' ' + (b.checked ? 'on' : 'off') + '.'); };
+  const fadeTake = () => curTake() || (selClip ? findClip(selClip) : null);
+  // Page 2 and 3: everything that used to live in the classic "More" menu
+  const P2 = [
+    { ic: '🎛', t: 'FX list', need: 'track', run: () => { openFxWindow(sel); render(); } },
+    { ic: '🎤', t: 'Auto-tune', run: () => { const c = curTake(); openAtWindow(c ? c.id : null); } },
+    { ic: '🎹', t: 'Piano roll', run: () => { const c = curTake(); if (c && c.midi) selClip = c.id; render(); showRollFolder(); } },
+    { ic: '✔', t: 'Ripple', dyn: onOff('ripple', 'Ripple'), run: flip('ripple', 'Ripple') },
+    { ic: '📜', t: 'Prompter', run: () => { if (window.nlOpenLyrics) window.nlOpenLyrics(); } },
+    { ic: '➕', t: 'Add track', run: () => $('addTrack').click() },
+    { ic: '◀', t: 'Back', nav: 0 },
+    { ic: '▶', t: 'More', nav: 2 }
+  ];
+  const P3 = [
+    { ic: '◢', t: 'Fade in', run: () => armFadeMark(fadeTake(), 'in') },
+    { ic: '◣', t: 'Fade out', run: () => armFadeMark(fadeTake(), 'out') },
+    { ic: '♯', t: 'Pitch', run: () => {
+        const c = selClip ? findClip(selClip) : null;
+        if (!c) { kitMsg('Select a take first, then set its pitch.'); return; }
+        const v = prompt('Pitch in semitones (-24 to 24)', String(c.pitch || 0)); if (v === null || v === '' || isNaN(+v)) return;
+        $('clipPitch').value = clamp(Math.round(+v), -24, 24); $('clipPitch').dispatchEvent(new Event('change'));
+      } },
+    { ic: '🔊', t: 'Volume', run: () => {
+        const ts = selectedTakes(); if (!ts.length) { kitMsg('Select a take first, then set its volume.'); return; }
+        const v = prompt('Volume in percent (0 to 200)', String(Math.round(100 * (ts[0].vol !== undefined ? ts[0].vol : 1)))); if (v === null || v === '' || isNaN(+v)) return;
+        ts.forEach(c => { c.vol = clamp(+v, 0, 200) / 100; }); kitMsg('Volume set to ' + clamp(+v, 0, 200) + '%.');
+      } },
+    { ic: '☑', t: 'Select all', run: () => $('selAll').click() },
+    { ic: '⌫', t: 'Clear all', run: () => clearAllWork() },
+    { ic: '◀', t: 'Back', nav: 1 },
+    { ic: '⌂', t: 'Home', nav: 0 }
+  ];
+  const PAGES = [SL, P2, P3];
+  let page = 0;
+  // The "Snap to grid" item goes on page 2 in the slot after Add track would overflow, so it lives here instead of Ripple's neighbor
+  P2[6] = { ic: '▦', t: 'Snap', dyn: onOff('snap', 'Snap'), run: flip('snap', 'Snap') };
+  P2.push({ ic: '▶', t: 'More', nav: 2 });
+  P3.splice(6, 0, { ic: '◀', t: 'Back', nav: 1 });
+
+  // ----- the wheel itself (built once) -----
+  const NS = 'http://www.w3.org/2000/svg';
+  const el = (n, a, p) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); if (p) p.append(e); return e; };
+  const polar = (r, deg) => { const a = (deg - 90) * Math.PI / 180; return [C + r * Math.cos(a), C + r * Math.sin(a)]; };
+  const wedge = i => {
+    const a0 = i * 45 - 22.5 + GAP / 2, a1 = i * 45 + 22.5 - GAP / 2;
+    const [x0, y0] = polar(RO, a0), [x1, y1] = polar(RO, a1), [x2, y2] = polar(RI, a1), [x3, y3] = polar(RI, a0);
+    return `M${x0},${y0} A${RO},${RO} 0 0 1 ${x1},${y1} L${x2},${y2} A${RI},${RI} 0 0 0 ${x3},${y3} Z`;
+  };
+  const root = document.createElement('div');
+  root.id = 'nlRadial'; root.hidden = true; root.setAttribute('aria-hidden', 'true');
+  const shade = document.createElement('div'); shade.className = 'rdShade';
+  const svg = el('svg', { viewBox: '0 0 300 300' });
+  const parts = SL.map((s, i) => {
+    const g = el('g', { class: 'rdSlice' }, svg);
+    el('path', { d: wedge(i) }, g);
+    const [tx, ty] = polar(85, i * 45);
+    const ic = el('text', { x: tx, y: ty - 7, class: 'rdIc' }, g); ic.textContent = s.ic;
+    const lb = el('text', { x: tx, y: ty + 14, class: 'rdLb' }, g); lb.textContent = s.t;
+    return { g, ic, lb };
+  });
+  el('circle', { cx: C, cy: C, r: RI - 6, class: 'rdHub' }, svg);
+  const hub = el('text', { x: C, y: C, class: 'rdHubTx' }, svg);
+  root.append(shade, svg);
+  document.body.append(root);
+
+  // ----- state -----
+  const W = { open: false, gesture: false, id: null, cx: 0, cy: 0, rx: 0, ry: 0, hover: -1, off: [], pressId: null };
+  let down = null;                 // the pointer that is currently held down
+  let eat = false, eatTimer = 0;   // swallow the browser's own context menu after we opened the wheel ourselves
+  let clickBlockUntil = 0;
+  const touches = new Set();
+  let lp = null;                   // touch-and-hold timer
+
+  const inArr = t => !!(t && t.closest && t.closest('#arr'));
+  // The DAW rebuilds the lanes while handling a right-click, which detaches the element that was clicked.
+  // So whether the click began inside the timeline is noted up front, before that happens.
+  let ctxInArr = false;
+  // Text fields, knobs and the like keep their own right-click behavior; everything else on the timeline opens the wheel
+  const keepNative = t => {
+    if (!t || !t.closest) return false;
+    if (t.closest('textarea,.knob,[contenteditable=""],[contenteditable="true"]')) return true;
+    const inp = t.closest('input');
+    return !!(inp && !/^(number|range|checkbox|radio|button|color|file)$/.test(inp.type));
+  };
+  const setHub = txt => { hub.textContent = txt; hub.setAttribute('class', 'rdHubTx' + (W.hover >= 0 ? ' hot' : '')); };
+  function setHover(i) {
+    if (i === W.hover) return;
+    if (W.hover >= 0) parts[W.hover].g.classList.remove('on');
+    W.hover = i;
+    if (i >= 0) {
+      parts[i].g.classList.add('on');
+      if (!W.off[i] && down && down.type !== 'mouse' && navigator.vibrate) { try { navigator.vibrate(6); } catch (e) {} }
+    }
+    setHub(i >= 0 ? parts[i].lb.textContent : (W.gesture ? 'Flick' : 'Tap one'));
+  }
+  const sector = (dx, dy) => { let a = Math.atan2(dx, -dy) * 180 / Math.PI; if (a < 0) a += 360; return Math.round(a / 45) % 8; };
+  function vec(x, y) {
+    const dx = x - W.rx, dy = y - W.ry, d = Math.hypot(dx, dy);
+    return { d, idx: d > DEAD ? sector(dx, dy) : -1 };
+  }
+
+  function open(x, y) {
+    const classic = $('ctxMenu'); if (classic) classic.hidden = true;
+    const m = RO + 12;
+    W.cx = clamp(x, m, innerWidth - m); W.cy = clamp(y, m, innerHeight - m);
+    W.gesture = !!down; W.id = down ? down.id : null; W.pressId = null;
+    // While a button or finger is held, the flick is measured from where it went down; afterwards, from the middle of the wheel
+    if (W.gesture) { W.rx = x; W.ry = y; } else { W.rx = W.cx; W.ry = W.cy; }
+    // Work out which slices make sense right now
+    const tk = curTake(), tr = tracks[sel];
+    W.off = SL.map(s => (s.need === 'take' && !tk) || (s.need === 'track' && !tr));
+    const muted = !!(tr && tr.mute);
+    parts[6].ic.textContent = muted ? '🔊' : '🔇'; parts[6].lb.textContent = muted ? 'Unmute' : 'Mute';
+    parts.forEach((p, i) => { p.g.classList.toggle('off', !!W.off[i]); p.g.classList.remove('on'); });
+    W.hover = -1; setHub(W.gesture ? 'Flick' : 'Tap one');
+    root.style.setProperty('--cx', W.cx + 'px'); root.style.setProperty('--cy', W.cy + 'px');
+    svg.style.left = (W.cx - C) + 'px'; svg.style.top = (W.cy - C) + 'px';
+    svg.style.animation = 'none'; void svg.getBoundingClientRect(); svg.style.animation = '';
+    root.hidden = false; W.open = true;
+    if (down && down.type !== 'mouse' && navigator.vibrate) { try { navigator.vibrate(14); } catch (e) {} }
+  }
+  function close() {
+    if (!W.open) return;
+    W.open = false; root.hidden = true; W.hover = -1; W.gesture = false; W.pressId = null;
+  }
+  function showClassic() {
+    const m = $('ctxMenu'); if (!m) return;
+    m.hidden = false;
+    const w = m.offsetWidth, h = m.offsetHeight;
+    m.style.left = clamp(W.cx - w / 2, 8, innerWidth - w - 8) + 'px';
+    m.style.top = clamp(W.cy - h / 2, 8, innerHeight - h - 8) + 'px';
+  }
+  function commit(i) {
+    const s = SL[i], off = W.off[i];
+    close();
+    if (!s) return;
+    if (off) { if (s.hint) kitMsg(s.hint); return; }
+    if (navigator.vibrate && down && down.type !== 'mouse') { try { navigator.vibrate(12); } catch (e) {} }
+    try { s.run(); } catch (err) { console.error(err); }
+  }
+  const blockClicks = ms => { clickBlockUntil = Date.now() + ms; };
+  const startEat = () => { eat = true; clearTimeout(eatTimer); eatTimer = setTimeout(() => { eat = false; }, 15000); };
+  const endEat = () => { if (!eat) return; clearTimeout(eatTimer); eatTimer = setTimeout(() => { eat = false; }, 300); };
+
+  // Sends a context-menu event through the DAW's own handlers, so the take, track and playhead get selected exactly as before
+  function fire(target, x, y, src) {
+    target.dispatchEvent(new MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, button: 2, buttons: 0,
+      ctrlKey: !!(src && src.ctrlKey), shiftKey: !!(src && src.shiftKey), metaKey: !!(src && src.metaKey), altKey: !!(src && src.altKey)
+    }));
+  }
+  const cancelHold = () => { if (lp) { clearTimeout(lp.timer); lp = null; } };
+
+  // ----- pointer plumbing (capture phase on window, so we see events before the rest of the DAW) -----
+  addEventListener('pointerdown', e => {
+    down = { id: e.pointerId, type: e.pointerType, x: e.clientX, y: e.clientY };
+    if (e.pointerType === 'touch') { touches.add(e.pointerId); if (touches.size > 1) cancelHold(); }
+    if (W.open) {
+      if (e.button !== 2) {
+        const d = Math.hypot(e.clientX - W.cx, e.clientY - W.cy);
+        if (d <= RO + 10) {   // a tap or click on the wheel: choose when released
+          e.stopImmediatePropagation(); e.preventDefault();
+          W.pressId = e.pointerId; W.gesture = false; W.rx = W.cx; W.ry = W.cy;
+          const v = vec(e.clientX, e.clientY); setHover(v.idx);
+          return;
+        }
+        close();   // outside the wheel: close it and let the click carry on
+        return;
+      }
+      close();     // right-click again somewhere else: move the wheel there
+    }
+    if (!enabled || e.isTrusted === false) return;
+    // Mouse: the wheel opens the moment the right button goes down, so you can flick straight away
+    if (e.button === 2 && e.pointerType === 'mouse' && inArr(e.target) && !e.altKey && !keepNative(e.target)) {
+      startEat();
+      fire(e.target, e.clientX, e.clientY, e);
+      return;
+    }
+    // Touch or pen: hold still for a moment
+    if ((e.pointerType === 'touch' || e.pointerType === 'pen') && e.button === 0 && touches.size <= 1 &&
+        inArr(e.target) && !e.target.closest('button,input,select,textarea,label,.clipdel,.clipdup,.nm')) {
+      cancelHold();
+      const t = e.target, x = e.clientX, y = e.clientY, id = e.pointerId;
+      lp = { id, x, y, timer: setTimeout(() => {
+        lp = null;
+        if (window.nlPinchOn || touches.size > 1 || !down || down.id !== id) return;
+        startEat();
+        fire(t.isConnected ? t : (document.elementFromPoint(x, y) || t), x, y, null);
+      }, HOLD_MS) };
+    }
+  }, true);
+
+  addEventListener('pointermove', e => {
+    if (lp && e.pointerId === lp.id && Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > SLOP) cancelHold();
+    if (!W.open) return;
+    const mine = W.gesture ? e.pointerId === W.id : (W.pressId === null || e.pointerId === W.pressId);
+    if (W.gesture && e.pointerId === W.id) e.stopImmediatePropagation();   // while flicking, nothing under the wheel should drag
+    if (!mine) return;
+    const v = vec(e.clientX, e.clientY);
+    setHover(v.idx);
+  }, true);
+
+  const release = e => {
+    cancelHold();
+    touches.delete(e.pointerId);
+    if (down && down.id === e.pointerId) down = null;
+    endEat();
+  };
+  addEventListener('pointerup', e => {
+    if (W.open) {
+      if (W.gesture && e.pointerId === W.id) {
+        const v = vec(e.clientX, e.clientY);
+        blockClicks(450);
+        if (v.idx >= 0) commit(v.idx);
+        else { W.gesture = false; W.rx = W.cx; W.ry = W.cy; setHover(-1); }   // let go without flicking: stay open, tap a slice
+      } else if (W.pressId === e.pointerId) {
+        const v = vec(e.clientX, e.clientY);
+        W.pressId = null; blockClicks(450);
+        if (v.idx >= 0) commit(v.idx); else close();
+      }
+    }
+    release(e);
+  }, true);
+  addEventListener('pointercancel', e => { close(); release(e); down = null; }, true);
+
+  // The browser's own menu must not appear on top of ours
+  addEventListener('contextmenu', e => {
+    ctxInArr = inArr(e.target);
+    if (e.isTrusted && eat && ctxInArr) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+  // Runs after the DAW has selected things and built its classic menu: swap that menu for the wheel
+  document.addEventListener('contextmenu', e => {
+    if (!enabled || !ctxInArr || e.altKey) return;
+    if (!e.defaultPrevented) return;
+    const clipEl = e.target.closest('.clip');
+    hitTake = clipEl ? findClip(clipEl.dataset.id) : null;
+    open(e.clientX, e.clientY);
+  });
+
+  // A tap or click that finished a wheel choice must not also move the playhead or select a take
+  addEventListener('click', e => {
+    if (W.open || Date.now() < clickBlockUntil) { e.stopImmediatePropagation(); e.preventDefault(); }
+  }, true);
+  addEventListener('keydown', e => { if (e.key === 'Escape' && W.open) { close(); e.stopPropagation(); } }, true);
+  addEventListener('blur', () => { close(); cancelHold(); down = null; touches.clear(); });
+  addEventListener('resize', () => { if (W.open) close(); });
+  addEventListener('wheel', () => { if (W.open && !W.gesture) close(); }, { passive: true, capture: true });
+  $('arr').addEventListener('scroll', () => { if (W.open && !W.gesture) close(); }, { passive: true });
+
+  // Switch the wheel off (back to the classic menu) or on again: nlRadialMenu.enable(false)
+  window.nlRadialMenu = { enable(on) { enabled = !!on; try { localStorage.setItem('nlRadial', on ? 'on' : 'off'); } catch (e) {} if (!on) close(); }, get enabled() { return enabled; } };
 })();
 </script>
 </body>
