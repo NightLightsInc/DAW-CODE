@@ -1001,7 +1001,7 @@ function play(from) {
   midiWin = { from, when: t0, bus: playBus, upto: -Infinity, tg: new Map() };
   scheduleMidiWin(from + 8);
   // Tell the player when nothing is set to sound from the playhead
-  if (!tracks.some(t => !t.mute && t.clips.some(c => c.start + c.dur > from))) {
+  if (!tracks.some(t => !t.mute && t.clips.some(c => c.live || c.start + c.dur > from))) {   // a take being recorded counts as something to play
     kitMsg('Nothing to play from the playhead. Move the playhead onto a clip, or add a beat or a take.');
   }
   beatK = Math.ceil(from / sd()); nextBeat = t0 + (beatK * sd() - from);
@@ -2699,6 +2699,7 @@ function buildBus(tr) {
   inN.gain.value = tr.vol ?? 1;
   let prev = inN; const fxs = [];
   (tr.fx || []).forEach(f => { const fx = mkFx(f.type, f.p); fxs.push(fx); if (f.off) return; prev.connect(fx.in); prev = fx.out; });
+  (tr.plugins || []).forEach(p => { if (p.live && p.live.input && p.live.output) { p.live.output.disconnect(); prev.connect(p.live.input); prev = p.live.output; } });
   const sp = spatialChain(ctx, prev, master, tr);
   tr.bus = { in: inN, pan: sp.pn, fxs, sp };
 }
@@ -8238,11 +8239,11 @@ header select,#folderBar select{padding:1px 4px!important;font-size:10.5px!impor
 #nlVersion{display:inline-block!important;order:-1;padding:1px 8px;border:1px solid var(--lamp);border-radius:999px;font-size:11px;font-weight:800;white-space:nowrap}
 </style>
 <script>
-// Version shown in the top left. Raise this number with every change (the next one is 99).
-const NL_VERSION = 98;
+// Version shown in the top left. Every change adds .01 (1.07, 1.08, 1.09, ...). Change the text here only.
+const NL_VERSION = '1.07';
 {
   const tag = document.createElement('span');
-  tag.id = 'nlVersion'; tag.textContent = 'v' + NL_VERSION; tag.title = 'NTL Studios version ' + NL_VERSION;
+  tag.id = 'nlVersion'; tag.textContent = NL_VERSION; tag.title = 'NTL Studios version ' + NL_VERSION;
   (document.getElementById('folderBar') || document.querySelector('header')).prepend(tag);
 }
 </script>
@@ -8807,8 +8808,29 @@ const Collab = (() => {
   const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
   const mk = (label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.addEventListener('click', fn); return b; };
   row.append(mk('Start session', () => Collab.host()), mk('Connect', () => Collab.connect()), mk('Disconnect', () => Collab.reset()));
-  const copy = mk('Copy my code', () => { const el = document.getElementById('collabCode'); if (el.value) navigator.clipboard && navigator.clipboard.writeText(el.value).catch(() => {}); });
-  row.append(copy);
+  const setStatus = t => { const el = document.getElementById('collabStatus'); if (el) el.textContent = t; };
+  // Copying works two ways: the browser's clipboard, or selecting the text and using Copy. Either way you get a message.
+  const selectCode = () => { const el = document.getElementById('collabCode'); el.focus(); el.select(); el.setSelectionRange(0, el.value.length); return el; };
+  const copyText = async () => {
+    const el = document.getElementById('collabCode');
+    if (!el.value) return setStatus('There is no code yet. Press Start session first.');
+    let ok = false;
+    try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(el.value); ok = true; } } catch (e) {}
+    if (!ok) { selectCode(); try { ok = document.execCommand('copy'); } catch (e) {} }
+    setStatus(ok ? 'Code copied. Send it to your collaborator.' : 'Code selected. Press Ctrl+C (Cmd+C on a Mac) to copy it.');
+  };
+  const pasteText = async () => {
+    const el = document.getElementById('collabPaste');
+    try { if (navigator.clipboard && window.isSecureContext) { el.value = await navigator.clipboard.readText(); setStatus('Code pasted. Press Connect.'); return; } } catch (e) {}
+    el.focus();
+    setStatus('Click the box below and press Ctrl+V (Cmd+V on a Mac) to paste the code, then press Connect.');
+  };
+  const copy = mk('Copy my code', copyText);
+  const selBtn = mk('Select code', () => { if (!document.getElementById('collabCode').value) return setStatus('There is no code yet. Press Start session first.'); selectCode(); setStatus('Code selected. Press Ctrl+C (Cmd+C on a Mac) to copy it.'); });
+  const pasteBtn = mk('Paste code', pasteText);
+  row.append(copy, selBtn, pasteBtn);
+  // Clicking the code box selects all of it, so one click plus Ctrl+C is enough
+  code.addEventListener('click', () => code.select());
   const note = document.createElement('div'); note.className = 'dim'; note.style.fontSize = '11px';
   note.textContent = 'Changes to tracks, knobs, names, and takes are shared. Recording a new take on one copy sends it to the others when it is finished.';
   body.append(st, code, paste, row, note);
@@ -9098,6 +9120,542 @@ window.nlDrawEnv = drawEnv;
   cb.addEventListener('change', () => { try { localStorage.setItem('nl-freqcolor', cb.checked ? '1' : '0'); } catch (e) {} render(); });
   lab.append(t, cb); sp.append(lab);
 })();
+// ---------- Split a song into drums, bass, vocals, and melody (in the browser, no model download) ----------
+// This is a signal-processing split, not a neural one: it uses the song's stereo centre, its harmonic and percussive
+// parts, and the frequency ranges of bass and vocals. It is fast, works offline, and is approximate.
+const SPLIT = { N: 1024, H: 256, BINS: 513 };
+function fftRadix2(re, im, inverse) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = 2 * Math.PI / len * (inverse ? 1 : -1), wr = Math.cos(ang), wi = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const a = i + k, b = a + len / 2;
+        const xr = re[b] * cr - im[b] * ci, xi = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+        const nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr;
+      }
+    }
+  }
+  if (inverse) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+}
+// Short-time Fourier transform: frames stored one after another, BINS values per frame
+function stftFrames(x) {
+  const { N, H, BINS } = SPLIT, F = Math.ceil((x.length + N) / H) + 1;
+  const re = new Float32Array(F * BINS), im = new Float32Array(F * BINS);
+  const win = new Float32Array(N); for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+  const br = new Float64Array(N), bi = new Float64Array(N);
+  for (let f = 0; f < F; f++) {
+    const s0 = f * H - N / 2;
+    for (let i = 0; i < N; i++) { const j = s0 + i; br[i] = (j >= 0 && j < x.length ? x[j] : 0) * win[i]; bi[i] = 0; }
+    fftRadix2(br, bi, false);
+    for (let k = 0; k < BINS; k++) { re[f * BINS + k] = br[k]; im[f * BINS + k] = bi[k]; }
+  }
+  return { re, im, F };
+}
+// Back to sound: overlap-add of the frames, with the window compensated
+function istftFrames(re, im, F, len) {
+  const { N, H, BINS } = SPLIT;
+  const out = new Float32Array(len), norm = new Float32Array(len);
+  const win = new Float32Array(N); for (let i = 0; i < N; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N);
+  const br = new Float64Array(N), bi = new Float64Array(N);
+  for (let f = 0; f < F; f++) {
+    for (let k = 0; k < BINS; k++) { br[k] = re[f * BINS + k]; bi[k] = im[f * BINS + k]; }
+    for (let k = 1; k < N / 2; k++) { br[N - k] = br[k]; bi[N - k] = -bi[k]; }
+    fftRadix2(br, bi, true);
+    const s0 = f * H - N / 2;
+    for (let i = 0; i < N; i++) { const j = s0 + i; if (j >= 0 && j < len) { out[j] += br[i] * win[i]; norm[j] += win[i] * win[i]; } }
+  }
+  for (let j = 0; j < len; j++) if (norm[j] > 1e-6) out[j] /= norm[j];
+  return out;
+}
+// Median over a window of values, along time (for harmonic) or along frequency (for percussive)
+function medianFilter(mag, F, BINS, span, along) {
+  const out = new Float32Array(mag.length), buf = new Float32Array(span), half = span >> 1;
+  if (along === 'time') {
+    for (let k = 0; k < BINS; k++) for (let f = 0; f < F; f++) {
+      let c = 0; for (let j = f - half; j <= f + half; j++) if (j >= 0 && j < F) buf[c++] = mag[j * BINS + k];
+      const v = buf.subarray(0, c); v.sort(); out[f * BINS + k] = v[c >> 1];
+    }
+  } else {
+    for (let f = 0; f < F; f++) for (let k = 0; k < BINS; k++) {
+      let c = 0; for (let j = k - half; j <= k + half; j++) if (j >= 0 && j < BINS) buf[c++] = mag[f * BINS + j];
+      const v = buf.subarray(0, c); v.sort(); out[f * BINS + k] = v[c >> 1];
+    }
+  }
+  return out;
+}
+// Splits an AudioBuffer into four parts. Returns { drums, bass, vocals, melody } as AudioBuffers.
+async function splitSong(buf, progress) {
+  const L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
+  const len = buf.length, sr = buf.sampleRate;
+  const mid = new Float32Array(len), side = new Float32Array(len);
+  for (let i = 0; i < len; i++) { mid[i] = (L[i] + R[i]) / 2; side[i] = (L[i] - R[i]) / 2; }
+  progress && progress('Looking at the frequencies…');
+  await new Promise(r => setTimeout(r, 10));
+  const M = stftFrames(mid), F = M.F, BINS = SPLIT.BINS, S = stftFrames(side);
+  const mag = new Float32Array(F * BINS), sideE = new Float32Array(F * BINS);
+  for (let i = 0; i < F * BINS; i++) { mag[i] = Math.hypot(M.re[i], M.im[i]); sideE[i] = S.re[i] * S.re[i] + S.im[i] * S.im[i]; }
+  progress && progress('Separating drums from melody…');
+  await new Promise(r => setTimeout(r, 10));
+  const harm = medianFilter(mag, F, BINS, 17, 'time');
+  const perc = medianFilter(mag, F, BINS, 17, 'freq');
+  progress && progress('Building the parts…');
+  await new Promise(r => setTimeout(r, 10));
+  const hz = k => k * sr / SPLIT.N;
+  const band = k => { const f = hz(k); return {
+    bass: f <= 150 ? 1 : f >= 250 ? 0 : (250 - f) / 100,
+    voice: f < 180 ? 0 : f < 300 ? (f - 180) / 120 : f <= 4500 ? 1 : f < 7000 ? (7000 - f) / 2500 : 0 }; };
+  const gDrums = new Float32Array(F * BINS), gBass = new Float32Array(F * BINS), gVoc = new Float32Array(F * BINS), gMel = new Float32Array(F * BINS);
+  for (let k = 0; k < BINS; k++) {
+    const b = band(k);
+    for (let f = 0; f < F; f++) {
+      const i = f * BINS + k, h2 = harm[i] * harm[i], p2 = perc[i] * perc[i], eps = 1e-9;
+      const pm = p2 / (p2 + h2 + eps), hm = 1 - pm;
+      const m2 = mag[i] * mag[i], voiceCentre = m2 / (m2 + sideE[i] + eps);   // mono input has no side, so this is 1
+      const vocal = hm * voiceCentre * b.voice;
+      const bass = hm * b.bass;
+      gDrums[i] = pm;
+      gBass[i] = bass;
+      gVoc[i] = vocal;
+      gMel[i] = Math.max(0, hm * (1 - b.bass) * (1 - vocal));
+    }
+  }
+  const make = g => {
+    const re = new Float32Array(F * BINS), im = new Float32Array(F * BINS);
+    for (let i = 0; i < F * BINS; i++) { re[i] = M.re[i] * g[i]; im[i] = M.im[i] * g[i]; }
+    const x = istftFrames(re, im, F, len);
+    const out = new Float32Array(len); let pk = 0; for (let i = 0; i < len; i++) pk = Math.max(pk, Math.abs(x[i]));
+    const sc = pk > 0 ? 0.9 / pk : 1; for (let i = 0; i < len; i++) out[i] = x[i] * sc;
+    const ab = ctx.createBuffer(1, len, sr); ab.getChannelData(0).set(out); return ab;
+  };
+  progress && progress('Rebuilding sound…');
+  await new Promise(r => setTimeout(r, 10));
+  return { drums: make(gDrums), bass: make(gBass), vocals: make(gVoc), melody: make(gMel) };
+}
+
+// Split a song from a file: four new tracks, each with its part of the song
+(function splitButton() {
+  const beatFit = document.querySelector('#side details .fitems'); if (!beatFit) return;
+  const b = document.createElement('button'); b.type = 'button'; b.id = 'splitSongBtn'; b.textContent = 'Split a song into parts';
+  b.title = 'Makes new Drums, Bass, Vocals, and Melody tracks from an uploaded song';
+  const file = document.createElement('input'); file.type = 'file'; file.accept = 'audio/*'; file.hidden = true; file.id = 'splitSongFile';
+  b.addEventListener('click', () => file.click());
+  file.addEventListener('change', async () => {
+    const f = file.files[0]; file.value = ''; if (!f) return;
+    init();
+    kitMsg('Splitting ' + f.name + '…');
+    try {
+      const decoded = await ctx.decodeAudioData(await f.arrayBuffer());
+      const parts = await splitSong(decoded, msg => kitMsg(msg));
+      [['Drums', parts.drums], ['Bass', parts.bass], ['Vocals (approx.)', parts.vocals], ['Melody (approx.)', parts.melody]].forEach(([name, buf]) => {
+        const t = mkTrack(name);
+        t.clips.push({ id: uid(), name, start: 0, dur: buf.duration, off: 0, buf, wave: waveOf(buf) });
+        tracks.push(t);
+      });
+      render();
+      kitMsg('Done: drums, bass, vocals, and melody are on four new tracks. The vocal and melody parts are approximate.');
+    } catch (err) {
+      kitMsg('That file could not be split. Try a WAV or MP3 under about 4 minutes.');
+    }
+  });
+  beatFit.append(b, file);
+})();
+// ---------- Hum to MIDI and beatbox to drums: a recorded take becomes editable notes on the piano roll ----------
+// Melody: pitch is followed frame by frame (YIN method), then steady pitches become notes.
+// Beatbox: each hit is found and sorted by its brightness: low = kick, middle = snare, high = hat.
+function humTake() {
+  return (selClip && findClip(selClip)) || tracks[sel].clips.find(c => !c.live && !c.midi && c.buf) || null;
+}
+function monoDecimated(buf) {
+  const D = Math.max(1, Math.floor(buf.sampleRate / 11025)), L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
+  const n = Math.floor(buf.length / D), out = new Float32Array(n);
+  for (let i = 0; i < n; i++) { let s = 0; for (let k = 0; k < D; k++) { const j = i * D + k; s += (L[j] + R[j]) / 2; } out[i] = s / D; }
+  return { x: out, sr: buf.sampleRate / D };
+}
+// Melody: returns [{ t0, t1, p }] in seconds, p is the MIDI note number
+function notesFromHum(buf) {
+  const { x, sr } = monoDecimated(buf);
+  const W = 512, HOP = 128, tauMin = Math.floor(sr / 1000), tauMax = Math.floor(sr / 70);
+  const frames = [];
+  const d = new Float32Array(tauMax + 1), cm = new Float32Array(tauMax + 1);
+  for (let i = 0; i + W + tauMax < x.length; i += HOP) {
+    let e = 0; for (let j = 0; j < W; j++) e += x[i + j] * x[i + j];
+    const rms = Math.sqrt(e / W);
+    if (rms < 0.01) { frames.push({ t: i / sr, p: 0 }); continue; }
+    d[0] = 0; let run = 0; cm[0] = 1;
+    for (let tau = 1; tau <= tauMax; tau++) {
+      let s = 0; for (let j = 0; j < W; j++) { const v = x[i + j] - x[i + j + tau]; s += v * v; }
+      d[tau] = s; run += s; cm[tau] = run > 0 ? d[tau] * tau / run : 1;
+    }
+    let best = -1;
+    for (let tau = tauMin; tau < tauMax; tau++) {
+      if (cm[tau] < 0.15 && cm[tau] <= cm[tau - 1] && cm[tau] <= cm[tau + 1]) { best = tau; break; }
+    }
+    if (best < 0) {   // no clear pitch: take the smallest dip, but only if it is clear enough
+      let bv = 1; for (let tau = tauMin; tau < tauMax; tau++) if (cm[tau] < bv) { bv = cm[tau]; best = tau; }
+      if (bv > 0.3) best = -1;
+    }
+    frames.push({ t: i / sr, p: best > 0 ? Math.round(69 + 12 * Math.log2((sr / best) / 440)) : 0 });
+  }
+  // Frames with the same pitch become one note; a note needs at least 3 frames and about 0.08 s
+  const notes = []; let cur = null;
+  const hop = HOP / sr;
+  frames.forEach(f => {
+    if (f.p && cur && f.p === cur.p) { cur.t1 = f.t + hop; cur.n++; return; }
+    if (cur && cur.n >= 3 && cur.t1 - cur.t0 >= 0.08) notes.push({ t0: cur.t0, t1: cur.t1, p: cur.p });
+    cur = f.p ? { t0: f.t, t1: f.t + hop, p: f.p, n: 1 } : null;
+  });
+  if (cur && cur.n >= 3 && cur.t1 - cur.t0 >= 0.08) notes.push({ t0: cur.t0, t1: cur.t1, p: cur.p });
+  return notes;
+}
+// Beatbox: returns [{ t, cls }] with cls 'kick' | 'snare' | 'hat'
+function hitsFromBeatbox(buf) {
+  const sr = buf.sampleRate, L = buf.getChannelData(0), R = buf.numberOfChannels > 1 ? buf.getChannelData(1) : L;
+  const B = 256, n = Math.floor(L.length / B), env = new Float32Array(n);
+  for (let i = 0; i < n; i++) { let e = 0; for (let j = 0; j < B; j++) { const k = i * B + j; const v = (L[k] + R[k]) / 2; e += v * v; } env[i] = Math.sqrt(e / B); }
+  const hits = []; let last = -1e9, prev = 0;
+  for (let i = 1; i < n; i++) {
+    const t = i * B / sr;
+    if (env[i] > 0.03 && env[i] > 2 * (prev + 1e-4) && t - last > 0.08) {
+      const start = i * B, N = 1024, re = new Float64Array(N), im = new Float64Array(N);
+      for (let j = 0; j < N && start + j < L.length; j++) re[j] = ((L[start + j] + R[start + j]) / 2) * (0.5 - 0.5 * Math.cos(2 * Math.PI * j / N));
+      fftRadix2(re, im, false);
+      let num = 0, den = 0;
+      for (let k = 1; k < N / 2; k++) { const f = k * sr / N, m = Math.hypot(re[k], im[k]); num += f * m; den += m; }
+      const centroid = den > 0 ? num / den : 0;
+      const cls = centroid < 400 ? 'kick' : centroid < 2500 ? 'snare' : 'hat';
+      hits.push({ t, cls }); last = t;
+    }
+    prev = env[i];
+  }
+  return hits;
+}
+// Turns notes into a MIDI clip on a new track, using the given rack row's sound
+function makeMidiTrack(name, r, notes, at) {
+  const sdv = sd();
+  const maxStep = notes.reduce((m, n) => Math.max(m, n.s + n.len), 0);
+  const steps = Math.max(16, Math.ceil((maxStep + 4) / 16) * 16);
+  const t = mkTrack(name);
+  t.clips.push({ id: uid(), name, start: at, steps, dur: steps * sdv, midi: true, notes, inst: VOICES[r], slot: curSlots()[r], live: false });
+  tracks.push(t);
+  render();
+  return t;
+}
+function humToMidi(c) {
+  const notes = notesFromHum(c.buf);
+  if (!notes.length) { kitMsg('No clear melody was found. Hum a steady note, a few times, close to the mic.'); return; }
+  addInstrument('Pluck');
+  const r = VOICES.length - 1;
+  const sdv = sd();
+  const list = notes.map(n => ({ s: Math.round(n.t0 / sdv), len: Math.max(1, Math.round((n.t1 - n.t0) / sdv)), p: n.p }));
+  makeMidiTrack('Hum (MIDI)', r, list, c.start || 0);
+  buildBeat();
+  kitMsg(list.length + ' notes made from the hum. Open the piano roll to edit them.');
+}
+function beatboxToMidi(c) {
+  const hits = hitsFromBeatbox(c.buf);
+  if (!hits.length) { kitMsg('No beatbox hits were found. Try a louder, clearer recording.'); return; }
+  const want = { kick: /kick/i, snare: /snare/i, hat: /hat/i };
+  const sdv = sd();
+  ['kick', 'snare', 'hat'].forEach(cls => {
+    const mine = hits.filter(h => h.cls === cls);
+    if (!mine.length) return;
+    let di = DRUMS.findIndex(d => want[cls].test(d.name)); if (di < 0) di = 0;
+    addDrum(di);
+    const r = VOICES.length - 1;
+    const list = mine.map(h => ({ s: Math.round(h.t / sdv), len: 1, p: 60 }));
+    makeMidiTrack('Beatbox ' + cls, r, list, c.start || 0);
+  });
+  buildBeat();
+  kitMsg(hits.length + ' beatbox hits became drum notes on new tracks.');
+}
+(function humButtons() {
+  const beatFit = document.querySelector('#side details .fitems'); if (!beatFit) return;
+  const row = document.createElement('div'); row.className = 'fitems';
+  const need = () => { const c = humTake(); if (!c) kitMsg('Select a recorded take first (record with R, then click it).'); return c; };
+  const hb = document.createElement('button'); hb.type = 'button'; hb.id = 'humBtn'; hb.textContent = 'Hum → melody notes';
+  hb.title = 'Turns the selected recording into editable piano roll notes';
+  hb.addEventListener('click', () => { const c = need(); if (c) humToMidi(c); });
+  const bb = document.createElement('button'); bb.type = 'button'; bb.id = 'beatboxBtn'; bb.textContent = 'Beatbox → drum notes';
+  bb.title = 'Turns the selected beatbox recording into drum notes';
+  bb.addEventListener('click', () => { const c = need(); if (c) beatboxToMidi(c); });
+  row.append(hb, bb); beatFit.append(row);
+})();
+// ---------- Prompt sound builder: describe a sound in words, and the synth and effects are set for you ----------
+// A rule-based builder: it reads the words you type and sets oscillators, filter, envelope, and the effect chain.
+// It works offline and does not use a language model; the words it knows are listed in PROMPT_WORDS.
+const PROMPT_WORDS = {
+  roles: { bass: ['bass', '808', 'sub'], lead: ['lead', 'synth', 'melody', 'arp'], pad: ['pad', 'chord', 'ambient', 'string'], pluck: ['pluck', 'keys', 'piano'], vocal: ['vocal', 'vox', 'voice', 'rap', 'singer', 'chain'] },
+  waves: { saw: 'sawtooth', square: 'square', sine: 'sine', triangle: 'triangle', tri: 'triangle' }
+};
+function buildFromPrompt(text) {
+  const t = expandPrompt(text).text;
+  const has = (...words) => words.some(w => t.includes(' ' + w));
+  let role = 'lead';
+  for (const [r, words] of Object.entries(PROMPT_WORDS.roles)) if (has(...words)) { role = r; break; }
+  // Tone words set the sound. Each adds to the synth and the effects.
+  const dark = has('dark', 'murky', 'moody'), bright = has('bright', 'airy', 'shiny', 'crisp');
+  const rage = has('rage', 'aggressive', 'angry', 'hard', 'heavy', 'brutal', 'distorted'), clean = has('clean', 'pure', 'pristine');
+  const warm = has('warm', 'smooth', 'round'), lofi = has('lofi', 'lo-fi', 'vintage', 'retro', 'dusty'), melodic = has('melodic', 'emotional', 'dreamy', 'soft');
+  const wide = has('wide', 'thick', 'huge', 'big', 'massive');
+  let wave = null; for (const [w, real] of Object.entries(PROMPT_WORDS.waves)) if (has(w)) { wave = real; break; }
+  // ---- Synth (not for a vocal chain)
+  let patch = null, label = null;
+  if (role !== 'vocal') {
+    const base = role === 'bass' ? 'Sub Bass' : role === 'lead' ? 'Saw Lead' : role === 'pad' ? 'Pluck' : 'Pluck';
+    patch = { ...PRESETS[base] };
+    if (role === 'bass') { patch.oct = -1; patch.w1 = 'sawtooth'; patch.w2 = 'square'; patch.mix = 0.4; patch.det = 5; patch.cut = 500; patch.q = 3; patch.s = 0.85; }
+    if (role === 'lead') { patch.w1 = 'sawtooth'; patch.w2 = 'sawtooth'; patch.mix = 0.5; patch.det = 10; patch.cut = 3000; patch.q = 2; }
+    if (role === 'pad') { patch.w1 = 'sawtooth'; patch.w2 = 'triangle'; patch.mix = 0.4; patch.det = 14; patch.cut = 1600; patch.q = 0.8; patch.a = 0.6; patch.d = 1.5; patch.s = 0.8; patch.r = 1.2; }
+    if (role === 'pluck') { patch.w1 = 'triangle'; patch.w2 = 'sine'; patch.mix = 0.1; patch.det = 0; patch.cut = 2200; patch.a = 0.002; patch.d = 0.25; patch.s = 0; patch.r = 0.25; }
+    if (wave) { patch.w1 = wave; patch.w2 = wave; }
+    if (dark) patch.cut = Math.round(patch.cut * 0.45);
+    if (bright) patch.cut = Math.round(patch.cut * 1.8);
+    if (rage) { patch.q = Math.min(12, patch.q + 3); patch.cut = Math.round(patch.cut * 0.8); }
+    if (melodic) { patch.a = Math.max(patch.a, 0.05); patch.r = Math.max(patch.r, 0.4); }
+    if (wide) { patch.det = Math.max(patch.det, 14); patch.mix = Math.max(patch.mix, 0.5); }
+    if (warm) patch.cut = Math.round(patch.cut * 0.8);
+    label = (dark ? 'Dark ' : bright ? 'Bright ' : '') + (rage ? 'Rage ' : '') + role.charAt(0).toUpperCase() + role.slice(1);
+  }
+  // ---- Effects chain (in order: sound shaping first, space last)
+  const chain = [];   // [{type, over}]
+  const add = (type, over) => chain.push({ type, over: over || {} });
+  if (role === 'vocal') {
+    if (rage) add('highpass', { freq: 110 });
+    if (!rage && !dark) add('highpass', { freq: 90 });
+    add('deess', { freq: 6000, thr: -22 });
+    add('comp', { thr: -18, ratio: has('rap', 'hook') ? 5 : 3, att: 0.005, rel: 0.12 });
+    add('vocal', { presence: clean ? 3 : 5, air: bright ? 6 : 3 });
+    if (has('rap')) add('sat', { drive: 0.15, mix: 0.3 });
+    if (rage) { add('dist', { drive: 0.3, mix: 0.25 }); add('limiter', { thr: -1, gain: 0 }); }
+    if (dark) add('reverb', { decay: 3.2, mix: 0.3 });
+    else if (melodic) add('reverb', { decay: 2.2, mix: 0.28 });
+    else add('reverb', { decay: 1.0, mix: 0.12 });
+    if (melodic) add('echo', { time: 0.375, fb: 0.3, mix: 0.2 });
+    if (lofi) add('lofi', { bits: 10, cut: 6000 });
+    if (!clean && !rage) add('tube', { drive: 0.2, mix: 0.3 });
+  } else {
+    if (rage) add('overdrive', { drive: 0.7, tone: 0.5, gain: 0.6 });
+    if (warm) add('tube', { drive: 0.25, mix: 0.4 });
+    if (clean) add('comp', { thr: -16, ratio: 2.5, att: 0.01, rel: 0.2 });
+    if (dark) add('filter', { freq: 900, q: 0.8 });
+    if (bright) add('air', { gain: 4 });
+    if (wide) add('widen', { width: 1.6 });
+    if (lofi) add('lofi', { bits: 8, cut: 4000 });
+    if (role === 'bass') { add('bassenh', { amount: 0.5 }); if (!clean) add('highpass', { freq: 35 }); }
+    if (melodic) add('chorus', { rate: 0.8, depth: 0.004, mix: 0.3 });
+    if (melodic || role === 'pad') add('reverb', { decay: role === 'pad' ? 3.5 : 1.8, mix: role === 'pad' ? 0.45 : 0.25 });
+    if (role === 'pad' && !dark) add('echo', { time: 0.5, fb: 0.25, mix: 0.2 });
+  }
+  return { role, label, patch, chain, words: { dark, bright, rage, clean, warm, lofi, melodic, wide } };
+}
+function applyPrompt(text) {
+  const txt = (text || '').trim();
+  if (!txt) { kitMsg('Type a sound first, for example "dark rage synth bass".'); return; }
+  init();
+  const r = buildFromPrompt(txt);
+  const tr = tracks[sel] || tracks[0];
+  const genre = expandPrompt(txt).genre;
+  applyMixFor(genre, { drums: 0, bass: 0, vocals: 0, other: 0 });
+  // Voice words: every vocal track gets a chain for that voice
+  let voiceNote = '';
+  if (VOICE_WORDS.test(' ' + txt.toLowerCase() + ' ')) {
+    const vocals = tracks.filter(t => roleOfTrack(t) === 'vocals');
+    const targets = vocals.length ? vocals : [tr];
+    targets.forEach(t => applyVoiceChain(t, voiceChain(txt)));
+    voiceNote = ' Voice chain set on ' + targets.map(t => t.name).join(', ') + '.';
+  }
+  // The effect chain goes on the selected track
+  tr.fx = r.chain.map(c => {
+    const def = FX_DEFS[c.type];
+    const p = { ...def.p };
+    Object.entries(c.over).forEach(([k, v]) => { if (k in p) p[k] = v; });
+    return { type: c.type, p };
+  });
+  let synthNote = '';
+  if (r.patch) {
+    const name = (r.label + ' (from prompt)').slice(0, 40);
+    VOICES.push({ name, kind: 'synth', f: midiFreq(48), patch: r.patch, vol: .8, pat: '................' });
+    grid.push(Array(16).fill(false));
+    bmuted.push(false); bvol.push(.8); bpitch.push(0); bpan.push(0);
+    kits.forEach(k => k.slots.push(null));
+    synthNote = ' A synth row "' + name + '" was added.';
+  }
+  buildBeat(); render();
+  const names = r.chain.map(c => FX_DEFS[c.type].name).join(', ') || 'none';
+  kitMsg('Built "' + txt + '": ' + (r.role === 'vocal' ? 'vocal chain' : r.role + ' synth') + ' with effects: ' + names + '.' + synthNote + (genre ? ' Mix set for ' + genre + ' (levels on every track).' : ' Levels set on every track.') + voiceNote + ' Edit any of it afterwards.');
+}
+(function promptBuilder() {
+  const beatFit = document.querySelector('#side details .fitems'); if (!beatFit) return;
+  const row = document.createElement('div'); row.className = 'fitems'; row.id = 'promptRow';
+  const box = document.createElement('input'); box.type = 'text'; box.id = 'promptBox'; box.placeholder = 'Describe a sound, e.g. dark rage synth bass';
+  box.setAttribute('aria-label', 'Describe a sound'); box.style.cssText = 'width:100%;background:var(--well);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit';
+  const go = document.createElement('button'); go.type = 'button'; go.id = 'promptBtn'; go.textContent = 'Build this sound';
+  go.addEventListener('click', () => applyPrompt(box.value));
+  box.addEventListener('keydown', e => { if (e.key === 'Enter') applyPrompt(box.value); });
+  row.append(box, go); beatFit.append(row);
+})();
+// ---------- Mix builder: a prompt also sets the levels and panning of every track for the kind of mix you describe ----------
+// Words are matched in a wider list, so "chill lofi beat", "angry trap", or "dreamy cinematic" all work.
+const PROMPT_SYNONYMS = {
+  trap: ['dark', 'wide', 'punchy'], drill: ['dark', 'rage', 'punchy'], 'boom bap': ['warm', 'punchy', 'vintage'], 'boombap': ['warm', 'punchy', 'vintage'],
+  lofi: ['lofi', 'warm', 'soft'], 'lo-fi': ['lofi', 'warm', 'soft'], chill: ['warm', 'clean', 'soft'], mellow: ['warm', 'soft'], soft: ['soft', 'warm'],
+  edm: ['bright', 'wide', 'punchy'], house: ['bright', 'punchy'], rock: ['rage', 'punchy'], metal: ['rage', 'dark'], jazz: ['warm', 'clean'],
+  'r&b': ['warm', 'melodic', 'clean'], rnb: ['warm', 'melodic', 'clean'], pop: ['bright', 'clean'], ambient: ['dreamy', 'wide'], cinematic: ['wide', 'melodic'],
+  epic: ['wide', 'melodic', 'bright'], sad: ['dark', 'melodic'], happy: ['bright', 'melodic'], uplifting: ['bright', 'melodic'],
+  angry: ['rage'], aggressive: ['rage'], hard: ['rage'], underground: ['dark'], punchy: ['punchy'], dreamy: ['melodic', 'wide'], nostalgic: ['lofi', 'melodic'],
+  vintage: ['vintage', 'warm'], crisp: ['bright', 'clean']
+};
+const GENRE_MIX = {
+  trap: { drums: [.9, 0], bass: [.85, 0], vocals: [.85, 0], other: [.65, 0] },
+  drill: { drums: [.95, 0], bass: [.9, 0], vocals: [.85, 0], other: [.6, 0] },
+  'boom bap': { drums: [.9, 0], bass: [.8, 0], vocals: [.85, 0], other: [.7, 0] },
+  lofi: { drums: [.75, 0], bass: [.7, 0], vocals: [.8, 0], other: [.6, 0] },
+  edm: { drums: [.95, 0], bass: [.9, 0], vocals: [.75, 0], other: [.7, 0] },
+  rock: { drums: [.9, 0], bass: [.8, 0], vocals: [.85, 0], other: [.75, 0] },
+  jazz: { drums: [.7, 0], bass: [.75, 0], vocals: [.8, 0], other: [.7, 0] },
+  ambient: { drums: [.6, 0], bass: [.7, 0], vocals: [.75, 0], other: [.7, 0] }
+};
+function expandPrompt(text) {
+  let t = ' ' + text.toLowerCase().replace(/[^a-z0-9&\- ]+/g, ' ') + ' ';
+  const extra = [];
+  Object.entries(PROMPT_SYNONYMS).forEach(([k, add]) => { if (t.includes(' ' + k + ' ')) extra.push(...add); });
+  return { text: t + extra.join(' ') + ' ', genre: Object.keys(GENRE_MIX).find(g => t.includes(' ' + g + ' ')) || null };
+}
+// Roles are read from track names (Drums, Bass, Vocals, Melody...) so the mix fits what is on each track
+function roleOfTrack(tr) {
+  const n = (tr.name || '').toLowerCase();
+  if (/drum|kick|snare|hat|beat|perc/.test(n)) return 'drums';
+  if (/bass|808|sub/.test(n)) return 'bass';
+  if (/vocal|vox|voice|rap|hook|lead vo/.test(n)) return 'vocals';
+  return 'other';
+}
+function applyMixFor(genre, pan) {
+  const base = { drums: [.85, 0], bass: [.8, 0], vocals: [.8, 0], other: [.7, 0] };
+  const mix = genre ? GENRE_MIX[genre] : base;
+  tracks.forEach(tr => {
+    const role = roleOfTrack(tr), [v, p] = mix[role] || base[role];
+    setTrackVol(tr, v);
+    tr.pan = pan && pan[role] !== undefined ? pan[role] : 0;
+    if (tr.bus) tr.bus.pan.pan.value = tr.pan;
+  });
+  return mix;
+}
+// ---------- Voice mix: describe a voice and every vocal track gets a chain for it ----------
+const VOICE_WORDS = /\b(vocal|vocals|voice|vox|rap|rapper|singer|singing|sing|hook|verse|mic|female|male|deep|raspy|gritty|breathy|airy|whisper)\b/;
+function voiceChain(text) {
+  const t = ' ' + text.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ') + ' ';
+  const has = (...w) => w.some(x => t.includes(' ' + x + ' '));
+  const deep = has('deep', 'male', 'low', 'bass'), bright = has('female', 'bright', 'high', 'soft', 'girl'), raspy = has('raspy', 'gritty', 'rough', 'growl');
+  const airy = has('airy', 'breathy', 'whisper', 'breath'), singing = has('singing', 'sing', 'melodic', 'hook'), rap = has('rap', 'rapper', 'verse', 'flow');
+  const clean = has('clean', 'pure', 'pristine'), dark = has('dark', 'murky');
+  const chain = [];
+  const add = (type, over) => chain.push({ type, over: over || {} });
+  add('highpass', { freq: deep ? 70 : 110 });
+  add('deess', { freq: bright ? 7000 : 6000, thr: -22 });
+  add('comp', { thr: -18, ratio: rap ? 5 : 3, att: rap ? 0.003 : 0.008, rel: rap ? 0.08 : 0.15 });
+  add('vocal', { presence: deep ? 2 : bright ? 6 : 4, air: airy ? 7 : bright ? 5 : deep ? 1 : 3 });
+  if (raspy) add('sat', { drive: 0.35, mix: 0.4 });
+  if (rap && !clean) add('sat', { drive: 0.15, mix: 0.25 });
+  if (singing || airy) add('reverb', { decay: airy ? 2.5 : 1.8, mix: airy ? 0.35 : 0.22 });
+  else if (!clean) add('reverb', { decay: dark ? 3 : 1.0, mix: dark ? 0.3 : 0.12 });
+  if (singing && !rap) add('echo', { time: 0.375, fb: 0.25, mix: 0.18 });
+  add('limiter', { thr: -1, gain: 0 });
+  return chain;
+}
+function applyVoiceChain(tr, chain) {
+  tr.fx = chain.map(c => {
+    const p = { ...FX_DEFS[c.type].p };
+    Object.entries(c.over).forEach(([k, v]) => { if (k in p) p[k] = v; });
+    return { type: c.type, p };
+  });
+}
+// ---------- WebAudio Modules: third-party synths and effects, loaded from a module address ----------
+// A module exports a default class with a static createInstance(groupId, audioContext) that returns an object with
+// input and output audio nodes (and optionally createGui() and destroy()). See plugins/example-filter.js.
+// Modules run with the same power as the DAW itself, so only load modules from developers you trust.
+const WAM = {
+  classes: new Map(),
+  async load(url) {
+    if (!this.classes.has(url)) {
+      const m = await import(url);
+      const P = m.default;
+      if (!P || typeof P.createInstance !== 'function') throw new Error('Not a WebAudio Module: it has no createInstance.');
+      this.classes.set(url, P);
+    }
+    return this.classes.get(url);
+  },
+  async instantiate(url) {
+    const P = await this.load(url);
+    init();
+    const inst = await P.createInstance('nl-studio', ctx);
+    if (!inst || !inst.input || !inst.output) throw new Error('This module does not give NTL Studio an input and an output.');
+    return inst;
+  }
+};
+(function pluginPanel() {
+  const sp = $('settingsPanel'); if (!sp) return;
+  const det = document.createElement('details'); det.className = 'setfolder'; det.id = 'pluginFolder';
+  const sum = document.createElement('summary'); sum.textContent = 'Plugins (WebAudio Modules)';
+  const body = document.createElement('div'); body.className = 'lookbody';
+  const msg = document.createElement('div'); msg.className = 'dim'; msg.style.fontSize = '12px';
+  msg.textContent = 'Paste a module address (https://…/plugin.js). It is added to the selected track after its effects.';
+  const url = document.createElement('input'); url.type = 'text'; url.id = 'pluginUrl'; url.placeholder = 'https://example.com/my-plugin.js';
+  url.style.cssText = 'width:100%;background:var(--well);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 7px;font:inherit';
+  const add = document.createElement('button'); add.type = 'button'; add.id = 'pluginAdd'; add.textContent = 'Load on selected track';
+  const list = document.createElement('div'); list.id = 'pluginList'; list.style.cssText = 'display:flex;flex-direction:column;gap:4px;font-size:12px';
+  const paint = () => {
+    list.innerHTML = '';
+    (tracks[sel] && tracks[sel].plugins || []).forEach((p, i) => {
+      const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:6px;align-items:center';
+      const nm = document.createElement('span'); nm.textContent = (tracks[sel].name) + ': ' + p.name; nm.style.flex = '1';
+      const open = document.createElement('button'); open.type = 'button'; open.textContent = 'Open';
+      open.addEventListener('click', () => openPluginWindow(tracks[sel], p));
+      const rm = document.createElement('button'); rm.type = 'button'; rm.textContent = 'Remove';
+      rm.addEventListener('click', () => { const t = tracks[sel]; try { p.live && p.live.destroy && p.live.destroy(); } catch (e) {} t.plugins.splice(i, 1); buildBus(t); paint(); });
+      row.append(nm, open, rm); list.append(row);
+    });
+  };
+  add.addEventListener('click', async () => {
+    const u = url.value.trim(); const tr = tracks[sel];
+    if (!u || !tr) return kitMsg('Paste a module address first.');
+    if (!/^https?:\/\//.test(u)) return kitMsg('The address must start with https://');
+    kitMsg('Loading ' + u + '…');
+    try {
+      const inst = await WAM.instantiate(u);
+      tr.plugins = tr.plugins || [];
+      tr.plugins.push({ url: u, name: inst.name || u.split('/').pop(), live: inst });
+      buildBus(tr); paint();
+      kitMsg('Loaded ' + (inst.name || u) + ' on ' + tr.name + '.');
+    } catch (err) {
+      kitMsg('The plugin could not be loaded: ' + (err && err.message ? err.message : 'unknown error') + '. Check the address allows cross-site loading.');
+    }
+  });
+  body.append(msg, url, add, list);
+  det.append(sum, body); sp.prepend(det);
+  window.nlPluginPaint = paint;
+  paint();
+})();
+function openPluginWindow(tr, p) {
+  const frame = document.createElement('div'); frame.className = 'nlFrame';
+  frame.style.cssText = 'position:fixed;left:' + Math.max(8, innerWidth - 360) + 'px;top:120px;width:320px;background:#160d28;border:2px solid var(--lamp);border-radius:12px;z-index:9500;overflow:hidden';
+  const head = document.createElement('div'); head.className = 'nlHead';
+  const t = document.createElement('span'); t.textContent = p.name + ' · ' + tr.name;
+  const x = document.createElement('button'); x.type = 'button'; x.textContent = 'Close'; x.addEventListener('click', () => frame.remove());
+  head.append(t, x);
+  const body = document.createElement('div'); body.style.cssText = 'max-height:420px;overflow:auto';
+  try { body.append(p.live && p.live.createGui ? p.live.createGui() : Object.assign(document.createElement('div'), { textContent: 'This plugin has no window of its own.', className: 'dim' })); }
+  catch (e) { body.textContent = 'The plugin window could not be opened.'; }
+  frame.append(head, body); document.body.append(frame);
+}
 </script>
 </body>
 </html>
