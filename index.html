@@ -6,7 +6,7 @@
 <title>NTL Studios</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Permanent+Marker&display=swap">
 <style>
-:root{color-scheme:dark;--ink:#0d0716;--panel:#1a1027;--well:#120a1e;--line:#2e1f47;--beat:#4a2f73;--text:#f1e9ff;--dim:#9b8bb8;--lamp:#b26bff;--glow:#e05cff;--cyan:#d6a6ff;--red:#c2453f;--HDR:172px;--r:10px;--shadow:0 10px 30px rgba(0,0,0,.4)}
+:root{color-scheme:dark;--ink:#0d0716;--panel:#1a1027;--well:#120a1e;--line:#2e1f47;--beat:#4a2f73;--text:#f1e9ff;--dim:#9b8bb8;--lamp:#b26bff;--glow:#e05cff;--cyan:#d6a6ff;--red:#c2453f;--HDR:98px;--r:10px;--shadow:0 10px 30px rgba(0,0,0,.4)}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
 body{background:var(--ink);color:var(--text);font:14px/1.4 Peignot,"Segoe UI",ui-sans-serif,system-ui,-apple-system,sans-serif;display:grid;grid-template-columns:var(--sideW,280px) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
@@ -625,6 +625,7 @@ main{grid-column:2;grid-row:2;min-width:0;min-height:0;overflow:auto;display:fle
     <div id="synthEd" class="synthEd" hidden></div>
     <section id="rollSec" class="roll" hidden>
       <div class="bname"><strong id="rollName">Piano roll</strong><span class="dim">Click to add or remove notes. Drag a note's right edge to change its length.</span></div>
+      <div id="rollScaleSlot"></div>
       <div class="rollWrap"><canvas id="roll"></canvas><canvas id="rollVel"></canvas><canvas id="rollBend"></canvas></div>
     </section>
     <input id="kitFiles" type="file" accept="audio/*,video/*,.wav,.mp3,.ogg,.oga,.opus,.flac,.m4a,.aac,.aif,.aiff,.caf,.webm,.mp4,.mov,.mka,.wma" multiple hidden>
@@ -644,7 +645,7 @@ main{grid-column:2;grid-row:2;min-width:0;min-height:0;overflow:auto;display:fle
 
 <script>
 const $ = id => document.getElementById(id);
-const HDR = 172;
+const HDR = 98;   // width of the track column on the left of the timeline
 let px = 80, bpm = 96, sel = 0;
 let trackSet = new Set(), clipSet = new Set();
 
@@ -772,13 +773,32 @@ const BPS = 400; // waveform detail: min/max bins per second
 function waveOf(buf) {
   const d = buf.getChannelData(0), bin = Math.max(1, Math.round(buf.sampleRate / BPS));
   const n = Math.ceil(d.length / bin), mn = new Float32Array(n), mx = new Float32Array(n);
+  const lo = new Float32Array(n), md = new Float32Array(n), hi = new Float32Array(n);
+  // Frequency split for the colours: below 200 Hz, 200 Hz to 2 kHz, and above 2 kHz (simple one-pole filters)
+  const a1 = Math.exp(-2 * Math.PI * 200 / buf.sampleRate), a2 = Math.exp(-2 * Math.PI * 2000 / buf.sampleRate);
+  let z1 = 0, z2 = 0;
   for (let i = 0; i < n; i++) {
-    let lo = Infinity, hi = -Infinity;
+    let mnv = Infinity, mxv = -Infinity, eL = 0, eM = 0, eH = 0;
     const s = i * bin, e = Math.min(d.length, s + bin);
-    for (let j = s; j < e; j++) { const v = d[j]; if (v < lo) lo = v; if (v > hi) hi = v; }
-    mn[i] = lo; mx[i] = hi;
+    for (let j = s; j < e; j++) {
+      const v = d[j];
+      if (v < mnv) mnv = v; if (v > mxv) mxv = v;
+      z1 = (1 - a1) * v + a1 * z1; z2 = (1 - a2) * v + a2 * z2;
+      const l = z1, m = z2 - z1, h = v - z2;
+      eL += l * l; eM += m * m; eH += h * h;
+    }
+    mn[i] = mnv; mx[i] = mxv;
+    const cnt = Math.max(1, e - s);
+    lo[i] = Math.sqrt(eL / cnt); md[i] = Math.sqrt(eM / cnt); hi[i] = Math.sqrt(eH / cnt);
   }
-  return { mn, mx };
+  return { mn, mx, lo, md, hi };
+}
+// Frequency colours: low = red/orange, mids = green/yellow, highs = blue/white, mixed by how much of each is in the column
+const FREQ_ON = () => { try { return localStorage.getItem('nl-freqcolor') !== '0'; } catch (e) { return true; } };
+function freqColour(l, m, h, alpha) {
+  const tot = l + m + h + 1e-9, wl = l / tot, wm = m / tot, wh = h / tot;
+  const r = Math.round(wl * 255 + wm * 150 + wh * 215), g = Math.round(wl * 90 + wm * 255 + wh * 235), b = Math.round(wl * 40 + wm * 110 + wh * 255);
+  return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
 }
 function drawClip(c, cv, color = '#b26bff') {
   const wFull = Math.max(4, Math.round(c.dur * px)), H = 104, mid = H / 2, S = mid * 0.95, CAP = 6000;
@@ -820,6 +840,16 @@ function drawClip(c, cv, color = '#b26bff') {
       g.fillStyle = '#ff1a2e';
       if (hi > 0) g.fillRect(x, mid - hi * k, 1, 1);
       if (lo < 0) g.fillRect(x, mid - lo * k - 1, 1, 1);
+      continue;
+    }
+    if (FREQ_ON() && c.wave.lo) {
+      // Rekordbox / Serato style: red and orange for bass and 808s, green and yellow for mids and vocals, blue and white for hats and air
+      let eL = 0, eM = 0, eH = 0;
+      for (let j = s; j < e && j < n; j++) { if (c.wave.lo[j] > eL) eL = c.wave.lo[j]; if (c.wave.md[j] > eM) eM = c.wave.md[j]; if (c.wave.hi[j] > eH) eH = c.wave.hi[j]; }
+      g.globalAlpha = 1; g.fillStyle = freqColour(eL, eM, eH, 1);
+      if (hi > 0) g.fillRect(x, mid - hi * k, 1, hi * k);
+      g.fillStyle = freqColour(eL, eM, eH, 0.6);
+      if (lo < 0) g.fillRect(x, mid, 1, -lo * k);
       continue;
     }
     g.globalAlpha = 1; g.fillStyle = 'hsl(' + Math.round(x / w * 300) + ', 90%, 62%)';
@@ -901,6 +931,7 @@ function render() {
   renderMixer();
   refreshTrackPickers();
   $('selCount').textContent = clipSet.size ? clipSet.size + ' takes selected' : (trackSet.size > 1 ? trackSet.size + ' tracks selected' : '');
+  if (window.nlProRender) window.nlProRender();
 }
 function placePlayhead() { $('ph').style.left = (HDR + pos * px) + 'px'; }
 function updateClock() {
@@ -928,7 +959,9 @@ function scheduleClips(from, when) {
       s.playbackRate.value = rate;
       const t0 = when + Math.max(0, c.start - from);
       fadeEnv(g, c, tr, t0, into);
-      s.connect(g); g.connect(tr.bus.in);
+      const eg = ctx.createGain();
+      if (c.env) envSchedule(eg.gain, c.env, into, t0);
+      s.connect(eg); eg.connect(g); g.connect(tr.bus.in);
       s.start(when + Math.max(0, c.start - from), (c.off || 0) + into * rate, Math.max(0.01, (c.dur - into) * rate));
       srcs.push(s);
     });
@@ -962,6 +995,7 @@ function play(from) {
   playing = true; pos0 = from; t0 = ctx.currentTime + 0.05;
   if (masterDirty) { buildMasterBus(); masterDirty = false; }
   tracks.forEach(buildBus);
+  tracks.forEach(tr => { if (tr.auto && tr.auto.length && tr.bus) autoSchedule(tr.bus.in.gain, tr, from, t0); });
   VOICES.forEach(buildChanBus);
   scheduleClips(from, t0);
   midiWin = { from, when: t0, bus: playBus, upto: -Infinity, tg: new Map() };
@@ -1102,6 +1136,7 @@ async function exportMixOfflineCore(fmt) {
 }
 function exportMix(fmt) {
   if (mixRec) { endMix(); return; }
+  if (renderingOffline) { kitMsg('A file is still being made. Please wait a moment.'); return; }   // two exports at once would fight over the audio
   // Audio formats render straight from the project, so the song does not have to play through
   if (fmt !== 'mp4' && !shareNext) { exportMixOffline(fmt); return; }
   exportFmt = fmt;
@@ -1519,7 +1554,7 @@ const PRESETS = {
   '808 Kick': { w1: 'sine', w2: 'sine', mix: 0, oct: -2, det: 0, ft: 'lowpass', cut: 800, q: 0.5, lr: 0, ld: 0, a: 0.001, d: 0.5, s: 0, r: 0.2, pe: 24, pd: 0.06 }
 };
 let editSel = null;
-let scaleKey = 0, scaleName = 'Major';
+let scaleKey = 0, scaleName = 'Major', scaleHighlight = true;
 const SCALES = {
   'Chromatic': [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
   'Major': [0, 2, 4, 5, 7, 9, 11],
@@ -1535,7 +1570,7 @@ const WAVES = ['sine', 'triangle', 'sawtooth', 'square'];
 const FILTERS = ['lowpass', 'highpass', 'bandpass'];
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 const midiFreq = m => 440 * Math.pow(2, (m - 69) / 12);
-function previewOut() { const g = ctx.createGain(); g.connect(master); return g; }
+function previewOut() { const g = ctx.createGain(); if (!renderingOffline) g.connect(master); return g; }   // while a file is being made, previews stay silent
 function synthNote(p, freq, t, dur, out, bend = 0) {
   const amp = ctx.createGain();
   amp.gain.setValueAtTime(0, t);
@@ -1928,6 +1963,7 @@ function renderRoll() {
   VOICES.forEach(v => { if (!v.notes) v.notes = []; });   // a new instrument may not have its note list yet
   const c = rollClipNow();
   $('rollSec').hidden = false;
+  if (window.nlSyncScaleBar) window.nlSyncScaleBar();
   const wrap = document.querySelector('.rollWrap');
   if (wrap) wrap.hidden = !c;
   if (!c) {
@@ -1955,8 +1991,10 @@ function renderRoll() {
   for (let r = 0; r < rows; r++) {
     const p = ROLL_HI - r, y = r * ROW_H, black = [1, 3, 6, 8, 10].includes(p % 12);
     const inSc = inScale(p % 12);
-    g.fillStyle = inSc ? (black ? '#2c1f48' : '#37265e') : (black ? '#1a1027' : '#24173f');
+    const hl = scaleHighlight;
+    g.fillStyle = (hl && inSc) ? (black ? '#4a3280' : '#5a3f92') : (hl ? (black ? '#150d22' : '#1e1233') : (black ? '#1a1027' : '#24173f'));
     g.fillRect(KEY_W, y, cv.width - KEY_W, ROW_H - 1);
+    if (hl && p % 12 === scaleKey) { g.fillStyle = '#ffd27a'; g.fillRect(KEY_W, y, 4, ROW_H - 1); }
     if (p % 12 === 0) { g.fillStyle = '#9b8bb8'; g.font = '10px sans-serif'; g.fillText('C' + (Math.floor(p / 12) - 1), 6, y + ROW_H - 3); }
   }
   for (let s = 0; s <= c.steps; s++) {
@@ -4255,7 +4293,8 @@ $('clipPitch').addEventListener('change', e => {
 function trimView(c) {
   if (!c.wave || !c.wave.mn) return c;
   const i0 = Math.floor((c.off || 0) * BPS), n = Math.max(1, Math.min(c.wave.mn.length - i0, Math.round(c.dur * BPS)));
-  return { ...c, wave: { mn: c.wave.mn.slice(i0, i0 + n), mx: c.wave.mx.slice(i0, i0 + n) } };
+  const w = c.wave, cut = a => (a ? a.slice(i0, i0 + n) : undefined);
+  return { ...c, wave: { mn: w.mn.slice(i0, i0 + n), mx: w.mx.slice(i0, i0 + n), lo: cut(w.lo), md: cut(w.md), hi: cut(w.hi) } };
 }
 // ---------- Auto-tune: pitch correction to the current scale ----------
 function nearestMidi(m, allowed) {
@@ -4547,6 +4586,7 @@ async function renderTracks(list, sr, withMaster = true) {
       if (t.mute || (withMaster && anySolo && !t.solo)) return;
       const tIn = oc.createGain();
       tIn.gain.value = t.vol ?? 1;
+      if (t.auto && t.auto.length) autoSchedule(tIn.gain, t, 0, 0);
       let p2 = tIn;
       (t.fx || []).filter(f => !f.off).forEach(f => { const fx = mkFx(f.type, f.p); p2.connect(fx.in); p2 = fx.out; });
       spatialChain(oc, p2, masterIn, t);
@@ -4566,12 +4606,17 @@ async function renderTracks(list, sr, withMaster = true) {
         const rate = Math.pow(2, (c.pitch || 0) / 12);
         const src = oc.createBufferSource(); src.buffer = c.buf; src.playbackRate.value = rate;
         const g = oc.createGain(); g.gain.value = c.vol ?? 1;
-        src.connect(g); g.connect(tIn);
+        const eg = oc.createGain();
+        if (c.env) envSchedule(eg.gain, c.env, 0, c.start);
+        src.connect(eg); eg.connect(g); g.connect(tIn);
         fadeEnv(g, c, t, c.start, 0);
         src.start(c.start, c.off || 0, c.dur * rate);
       });
     });
-    return await oc.startRendering();
+    const pending = oc.startRendering();
+    // The live player gets its audio context back while the file is rendered, so it never touches the file's graph
+    ctx = prevCtx; noteLen = prevNoteLen; noteBend = prevBend;
+    return await pending;
   } finally {
     ctx = prevCtx; noteLen = prevNoteLen; noteBend = prevBend; renderingOffline = false;
   }
@@ -8193,8 +8238,8 @@ header select,#folderBar select{padding:1px 4px!important;font-size:10.5px!impor
 #nlVersion{display:inline-block!important;order:-1;padding:1px 8px;border:1px solid var(--lamp);border-radius:999px;font-size:11px;font-weight:800;white-space:nowrap}
 </style>
 <script>
-// Version shown in the top left. Raise this number with every change (the next one is 88).
-const NL_VERSION = 87;
+// Version shown in the top left. Raise this number with every change (the next one is 99).
+const NL_VERSION = 98;
 {
   const tag = document.createElement('span');
   tag.id = 'nlVersion'; tag.textContent = 'v' + NL_VERSION; tag.title = 'NTL Studios version ' + NL_VERSION;
@@ -8549,6 +8594,510 @@ function openSpatialWin(i) {
   frame.focus();
 }
 
+// ---------- Collaboration: two or more people edit the same project over a direct WebRTC link ----------
+// Every change is a small, timestamped update (a last-writer-wins register per field, ordered by a Lamport clock),
+// so updates can arrive in any order and every copy still ends up the same. Takes are sent as audio.
+const Collab = (() => {
+  const PEER = uid() + uid();
+  const ICE = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+  let pc = null, dc = null, clock = 0, timer = null, connected = false, isHost = false;
+  const stamps = new Map();      // key -> [clock, peer]
+  const sent = new Map();        // key -> value last sent or applied (so nothing is echoed back)
+  const knownTracks = new Set(), knownClips = new Set();
+  const inbox = new Map();       // clip id -> { meta, parts: [], n }
+  const setStatus = t => { const el = document.getElementById('collabStatus'); if (el) el.textContent = t; };
+  const newer = (key, t, p) => { const s = stamps.get(key); return !s || t > s[0] || (t === s[0] && p > s[1]); };
+  const nid = t => { if (!t.nid) t.nid = 'b' + uid(); return t.nid; };
+  const trackBy = n => tracks.find(t => t.nid === n);
+  // Tracks and clips get their ids the first time they are seen
+  tracks.forEach((t, i) => { if (!t.nid) t.nid = 'base' + i; });
+  function send(msg) {
+    if (!dc || dc.readyState !== 'open') return;
+    dc.send(JSON.stringify(msg));
+  }
+  async function sendAll(msgs) {
+    for (const m of msgs) {
+      while (dc.bufferedAmount > 512 * 1024) await new Promise(r => setTimeout(r, 30));
+      send(m);
+    }
+  }
+  // Looks for anything that changed on this copy and sends it
+  async function scan() {
+    if (!connected) return;
+    const out = [];
+    const put = (key, val, extra) => {
+      if (sent.get(key) === val) return;
+      sent.set(key, val); clock++; stamps.set(key, [clock, PEER]);
+      out.push(Object.assign({ k: 'set', key, v: val, t: clock, p: PEER }, extra || {}));
+    };
+    tracks.forEach(tr => {
+      const n = nid(tr);
+      if (!knownTracks.has(n)) { knownTracks.add(n); out.push({ k: 'trk', nid: n, name: tr.name, t: ++clock, p: PEER }); }
+      put('tr:' + n + ':name', tr.name); put('tr:' + n + ':vol', tr.vol); put('tr:' + n + ':pan', tr.pan || 0);
+      put('tr:' + n + ':mute', !!tr.mute); put('tr:' + n + ':solo', !!tr.solo);
+    });
+    const seen = new Set();
+    for (const tr of tracks) {
+      for (const c of tr.clips) {
+        if (c.live || c.midi) continue;
+        if (!c.id) c.id = uid();
+        seen.add(c.id);
+        if (!knownClips.has(c.id)) {
+          knownClips.add(c.id);
+          out.push(...clipMessages(tr, c));
+        }
+        put('cl:' + c.id + ':track', nid(tr)); put('cl:' + c.id + ':start', c.start); put('cl:' + c.id + ':dur', c.dur); put('cl:' + c.id + ':name', c.name);
+      }
+    }
+    for (const id of [...knownClips]) if (!seen.has(id)) { knownClips.delete(id); put('cl:' + id + ':del', true); }
+    if (out.length) await sendAll(out);
+  }
+  // A new take: its details, then its audio in pieces
+  function clipMessages(tr, c) {
+    const bytes = toBase64(new Uint8Array(encodeWavRaw(c.buf)));
+    const size = 16 * 1024, parts = [];
+    for (let i = 0; i < bytes.length; i += size) parts.push(bytes.slice(i, i + size));
+    const meta = { k: 'clip', id: c.id, track: nid(tr), start: c.start, dur: c.dur, name: c.name, n: parts.length, t: ++clock, p: PEER };
+    return [meta, ...parts.map((d, i) => ({ k: 'part', id: c.id, i, d }))];
+  }
+  function encodeWavRaw(buf) {
+    const ch = Math.min(2, buf.numberOfChannels), len = buf.length;
+    const ab = new ArrayBuffer(44 + len * ch * 2), v = new DataView(ab);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, 'RIFF'); v.setUint32(4, 36 + len * ch * 2, true); w(8, 'WAVE'); w(12, 'fmt '); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, ch, true); v.setUint32(24, buf.sampleRate, true); v.setUint32(28, buf.sampleRate * ch * 2, true);
+    v.setUint16(32, ch * 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, len * ch * 2, true);
+    const chans = []; for (let c = 0; c < ch; c++) chans.push(buf.getChannelData(c));
+    let o = 44;
+    for (let i = 0; i < len; i++) for (let c = 0; c < ch; c++) { const x = Math.max(-1, Math.min(1, chans[c][i])); v.setInt16(o, x < 0 ? x * 0x8000 : x * 0x7fff, true); o += 2; }
+    return ab;
+  }
+  // Received updates
+  async function receive(msg) {
+    if (msg.t) clock = Math.max(clock, msg.t);
+    if (msg.k === 'trk') {
+      if (!trackBy(msg.nid)) { const t = mkTrack(msg.name); t.nid = msg.nid; tracks.push(t); knownTracks.add(msg.nid); render(); }
+      return;
+    }
+    if (msg.k === 'set') {
+      const [type, id, field] = msg.key.split(':');
+      if (!newer(msg.key, msg.t, msg.p)) return;
+      stamps.set(msg.key, [msg.t, msg.p]); sent.set(msg.key, msg.v);
+      if (type === 'tr') {
+        const tr = trackBy(id); if (!tr) return;
+        if (field === 'vol') setTrackVol(tr, msg.v);
+        else if (field === 'pan') { tr.pan = msg.v; if (tr.bus) tr.bus.pan.pan.value = msg.v; }
+        else tr[field] = msg.v;
+        render();
+      } else if (type === 'cl') {
+        let clip = null, from = null;
+        for (const t of tracks) { const c = t.clips.find(c => c.id === id); if (c) { clip = c; from = t; break; } }
+        if (msg.key.endsWith(':del')) { if (from) { from.clips = from.clips.filter(c => c !== clip); render(); } return; }
+        if (!clip) return;
+        if (field === 'track') {
+          const dest = trackBy(msg.v); if (!dest || dest === from) return;
+          from.clips = from.clips.filter(c => c !== clip); dest.clips.push(clip);
+        } else if (field === 'start') clip.start = msg.v;
+        else if (field === 'dur') clip.dur = msg.v;
+        else if (field === 'name') clip.name = msg.v;
+        render();
+      }
+      return;
+    }
+    if (msg.k === 'clip') {
+      if (knownClips.has(msg.id)) return;
+      inbox.set(msg.id, { meta: msg, parts: new Array(msg.n) , got: 0 });
+      return;
+    }
+    if (msg.k === 'part') {
+      const box = inbox.get(msg.id); if (!box) return;
+      if (box.parts[msg.i] === undefined) { box.parts[msg.i] = msg.d; box.got++; }
+      if (box.got === box.meta.n) {
+        inbox.delete(msg.id);
+        const b64 = box.parts.join('');
+        const buf = await ctx.decodeAudioData(fromBase64(b64));
+        const m = box.meta, dest = trackBy(m.track) || tracks[0];
+        if (knownClips.has(m.id)) return;
+        knownClips.add(m.id);
+        const clip = { id: m.id, name: m.name, start: m.start, dur: m.dur, off: 0, buf, wave: waveOf(buf) };
+        dest.clips.push(clip);
+        stamps.set('cl:' + m.id + ':track', [m.t, m.p]);
+        sent.set('cl:' + m.id + ':track', m.track); sent.set('cl:' + m.id + ':start', m.start);
+        sent.set('cl:' + m.id + ':dur', m.dur); sent.set('cl:' + m.id + ':name', m.name);
+        render();
+      }
+    }
+  }
+  function wire(channel) {
+    dc = channel;
+    dc.onopen = async () => {
+      init();
+      connected = true; setStatus('Connected. Changes are shared live.');
+      // Everything this copy has is sent, so a newcomer gets the whole project
+      knownTracks.clear(); knownClips.clear(); sent.clear();
+      // The joiner takes the host's track settings (volume, pan, names) as the starting point, so the two copies agree
+      if (!isHost) tracks.forEach(tr => { const n = nid(tr); sent.set('tr:' + n + ':name', tr.name); sent.set('tr:' + n + ':vol', tr.vol); sent.set('tr:' + n + ':pan', tr.pan || 0); sent.set('tr:' + n + ':mute', !!tr.mute); sent.set('tr:' + n + ':solo', !!tr.solo); knownTracks.add(n); });
+      timer = setInterval(scan, 250);
+      scan();
+    };
+    dc.onclose = () => { connected = false; clearInterval(timer); setStatus('Disconnected.'); };
+    dc.onmessage = e => { receive(JSON.parse(e.data)); };
+  }
+  const waitIce = p => new Promise(res => {
+    if (p.iceGatheringState === 'complete') return res();
+    const done = () => { if (p.iceGatheringState === 'complete') { p.removeEventListener('icegatheringstatechange', done); res(); } };
+    p.addEventListener('icegatheringstatechange', done);
+    setTimeout(res, 4000);
+  });
+  const code = desc => btoa(unescape(encodeURIComponent(JSON.stringify(desc))));
+  const decode = txt => JSON.parse(decodeURIComponent(escape(atob(txt.trim()))));
+  // Host: makes an invitation code
+  async function host() {
+    reset(); isHost = true;
+    pc = new RTCPeerConnection(ICE);
+    wire(pc.createDataChannel('nl-project'));
+    pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed') setStatus('Connection failed. Try again.'); };
+    await pc.setLocalDescription(await pc.createOffer());
+    await waitIce(pc);
+    document.getElementById('collabCode').value = code(pc.localDescription);
+    setStatus('Send this code to your collaborator. Then paste their reply below and press Connect.');
+  }
+  // Joiner: pastes the host's code and gets a reply code back
+  async function answerOffer(desc) {
+    reset(); isHost = false;
+    pc = new RTCPeerConnection(ICE);
+    pc.ondatachannel = e => wire(e.channel);
+    await pc.setRemoteDescription(desc);
+    await pc.setLocalDescription(await pc.createAnswer());
+    await waitIce(pc);
+    document.getElementById('collabCode').value = code(pc.localDescription);
+    setStatus('Send this reply code back to the host. Connecting...');
+  }
+  async function connectWith(desc) {
+    if (!pc) return setStatus('Start a session or paste an invitation first.');
+    await pc.setRemoteDescription(desc);
+  }
+  async function connect() {
+    const txt = document.getElementById('collabPaste').value;
+    if (!txt.trim()) return setStatus('Paste a code first.');
+    let desc; try { desc = decode(txt); } catch (e) { return setStatus('That code could not be read.'); }
+    if (desc.type === 'offer') await answerOffer(desc);
+    else await connectWith(desc);
+  }
+  function reset() {
+    clearInterval(timer); connected = false;
+    if (dc) try { dc.close(); } catch (e) {}
+    if (pc) try { pc.close(); } catch (e) {}
+    pc = null; dc = null; stamps.clear(); sent.clear(); knownTracks.clear(); knownClips.clear(); inbox.clear();
+  }
+  return { host, connect, reset, PEER };
+})();
+// Settings: the collaboration panel
+(function collabPanel() {
+  const sp = $('settingsPanel'); if (!sp) return;
+  const det = document.createElement('details'); det.className = 'setfolder'; det.id = 'collabFolder';
+  const sum = document.createElement('summary'); sum.textContent = 'Collaborate (share this project live)';
+  const body = document.createElement('div'); body.className = 'lookbody';
+  const st = document.createElement('div'); st.id = 'collabStatus'; st.className = 'dim'; st.style.fontSize = '12px';
+  st.textContent = 'Not connected. Start a session, or paste an invitation from a collaborator.';
+  const code = document.createElement('textarea'); code.id = 'collabCode'; code.readOnly = true; code.rows = 3; code.placeholder = 'Your code appears here';
+  code.style.cssText = 'width:100%;font:11px monospace;background:var(--well);color:var(--text);border:1px solid var(--line);border-radius:6px';
+  const paste = document.createElement('textarea'); paste.id = 'collabPaste'; paste.rows = 3; paste.placeholder = 'Paste a code from your collaborator';
+  paste.style.cssText = code.style.cssText;
+  const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap';
+  const mk = (label, fn) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.addEventListener('click', fn); return b; };
+  row.append(mk('Start session', () => Collab.host()), mk('Connect', () => Collab.connect()), mk('Disconnect', () => Collab.reset()));
+  const copy = mk('Copy my code', () => { const el = document.getElementById('collabCode'); if (el.value) navigator.clipboard && navigator.clipboard.writeText(el.value).catch(() => {}); });
+  row.append(copy);
+  const note = document.createElement('div'); note.className = 'dim'; note.style.fontSize = '11px';
+  note.textContent = 'Changes to tracks, knobs, names, and takes are shared. Recording a new take on one copy sends it to the others when it is finished.';
+  body.append(st, code, paste, row, note);
+  det.append(sum, body); sp.prepend(det);
+})();
+// ---------- Pro Mode: a mixer with faders and pan, volume automation lanes on the timeline ----------
+const PRO_ON = () => { try { return localStorage.getItem('nl-pro') === '1'; } catch (e) { return false; } };
+// Automation: the volume of a track follows its points over time (values from 0 to 1)
+function autoValueAt(tr, t) {
+  const pts = tr.auto || [];
+  if (!pts.length) return tr.vol;
+  if (t <= pts[0].t) return pts[0].v;
+  if (t >= pts[pts.length - 1].t) return pts[pts.length - 1].v;
+  for (let i = 1; i < pts.length; i++) if (t <= pts[i].t) {
+    const a = pts[i - 1], b = pts[i], k = (t - a.t) / Math.max(1e-6, b.t - a.t);
+    return a.v + (b.v - a.v) * k;
+  }
+  return pts[pts.length - 1].v;
+}
+// Schedules a track's automation onto a gain control: "from" is the song time, "when" the audio time it starts at
+function autoSchedule(param, tr, from, when) {
+  param.cancelScheduledValues(when);
+  param.setValueAtTime(autoValueAt(tr, from), when);
+  (tr.auto || []).filter(p => p.t > from).forEach(p => param.linearRampToValueAtTime(p.v, when + (p.t - from)));
+}
+window.nlPro = { on: PRO_ON, autoValueAt, autoSchedule };
+// The automation band on each lane (only in Pro Mode)
+window.nlProRender = function () {
+  document.querySelectorAll('.autoBox').forEach(n => n.remove());
+  if (PRO_ON()) document.querySelectorAll('#lanes .clip').forEach(el => { const c = tracks.flatMap(t => t.clips).find(x => x.id === el.dataset.id); if (c) drawEnv(el, c); });
+  else document.querySelectorAll('.envBox').forEach(n => n.remove());
+  if (!PRO_ON()) return;
+  const lanes = document.querySelectorAll('#lanes .lane');
+  lanes.forEach((lane, i) => {
+    const tr = tracks[i]; if (!tr) return;
+    const body = lane.querySelector('.body'); if (!body) return;
+    const W = parseFloat(body.style.width) || 0, H = 46;
+    const box = document.createElement('div'); box.className = 'autoBox';
+    box.style.cssText = 'position:absolute;left:0;bottom:0;height:' + H + 'px;width:' + W + 'px;z-index:4;background:rgba(0,0,0,.45);border-top:1px solid var(--line);touch-action:none;cursor:crosshair';
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('width', W); svg.setAttribute('height', H);
+    svg.style.cssText = 'position:absolute;left:0;top:0;pointer-events:none';
+    const pts = tr.auto || [];
+    const poly = document.createElementNS(NS, 'polyline');
+    const yOf = v => 4 + (1 - v) * (H - 8);
+    poly.setAttribute('points', pts.map(p => (p.t * px).toFixed(1) + ',' + yOf(p.v).toFixed(1)).join(' '));
+    poly.setAttribute('fill', 'none'); poly.setAttribute('stroke', 'var(--lamp)'); poly.setAttribute('stroke-width', '2');
+    svg.append(poly);
+    pts.forEach(p => { const c = document.createElementNS(NS, 'circle'); c.setAttribute('cx', p.t * px); c.setAttribute('cy', yOf(p.v)); c.setAttribute('r', 4); c.setAttribute('fill', 'var(--text)'); svg.append(c); });
+    const lab = document.createElement('div'); lab.style.cssText = 'position:absolute;left:4px;top:2px;font-size:10px;color:var(--dim);pointer-events:none';
+    lab.textContent = 'Volume automation · click to add a point, drag to move, double-click to remove';
+    box.append(svg, lab);
+    const hit = (x, y) => (tr.auto || []).findIndex(p => Math.hypot(p.t * px - x, yOf(p.v) - y) < 9);
+    let drag = null;
+    box.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      const r = box.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      const v = Math.max(0, Math.min(1, 1 - (y - 4) / (H - 8)));
+      let k = hit(x, y);
+      if (k < 0) { tr.auto = (tr.auto || []).concat([{ t: Math.max(0, x / px), v }]).sort((a, b) => a.t - b.t); k = tr.auto.findIndex(p => Math.abs(p.t - x / px) < 1e-9); }
+      drag = { k, id: e.pointerId }; box.setPointerCapture(e.pointerId);
+      proRefresh();
+    });
+    box.addEventListener('pointermove', e => {
+      if (!drag) return;
+      const r = box.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      tr.auto[drag.k].t = Math.max(0, x / px);
+      tr.auto[drag.k].v = Math.max(0, Math.min(1, 1 - (y - 4) / (H - 8)));
+      proRefresh(false);
+    });
+    box.addEventListener('pointerup', () => { if (drag) { tr.auto.sort((a, b) => a.t - b.t); drag = null; proRefresh(); } });
+    box.addEventListener('dblclick', e => {
+      e.stopPropagation();
+      const r = box.getBoundingClientRect(), k = hit(e.clientX - r.left, e.clientY - r.top);
+      if (k >= 0) { tr.auto.splice(k, 1); proRefresh(); }
+    });
+    body.append(box);
+  });
+};
+function proRefresh(rebuild = true) { if (rebuild) window.nlProRender(); else { /* live drag: redraw the points only */ window.nlProRender(); } }
+// Mixer: a fader and pan for every track, with mute and solo
+function openMixer() {
+  init();
+  const old = document.querySelector('.mixFrame'); if (old) { old.remove(); }
+  const frame = document.createElement('div'); frame.className = 'mixFrame';
+  frame.style.cssText = 'position:fixed;left:' + Math.max(8, innerWidth - 560) + 'px;top:' + 120 + 'px;width:540px;height:430px;z-index:9500;background:#160d28;border:2px solid var(--lamp);border-radius:12px;display:flex;flex-direction:column;overflow:hidden';
+  const head = document.createElement('div'); head.className = 'nlHead'; head.style.cursor = 'move';
+  const title = document.createElement('span'); title.textContent = 'Mixer (Pro)';
+  const close = document.createElement('button'); close.type = 'button'; close.textContent = 'Close';
+  head.append(title, close);
+  const strips = document.createElement('div');
+  strips.style.cssText = 'display:flex;gap:10px;padding:10px;overflow-x:auto;flex:1;align-items:stretch';
+  const note = document.createElement('div'); note.className = 'dim'; note.style.cssText = 'font-size:11px;padding:0 12px 8px';
+  note.textContent = 'Automation drawn on the timeline overrides the fader during playback.';
+  frame.append(head, strips, note); document.body.append(frame);
+  const build = () => {
+    strips.innerHTML = '';
+    tracks.forEach(tr => {
+      const col = document.createElement('div');
+      col.style.cssText = 'display:flex;flex-direction:column;gap:6px;align-items:center;min-width:68px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:8px 6px';
+      const nm = document.createElement('div'); nm.textContent = tr.name; nm.style.cssText = 'font-size:11px;font-weight:700;max-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:' + tr.color;
+      const fader = document.createElement('input'); fader.type = 'range'; fader.min = 0; fader.max = 1; fader.step = 0.01; fader.value = tr.vol;
+      fader.setAttribute('aria-label', tr.name + ' volume');
+      fader.style.cssText = 'writing-mode:vertical-lr;direction:rtl;width:22px;height:170px;margin:0';
+      const pct = document.createElement('div'); pct.style.cssText = 'font-size:11px;color:var(--dim)';
+      const pan = document.createElement('input'); pan.type = 'range'; pan.min = -1; pan.max = 1; pan.step = 0.05; pan.value = tr.pan || 0;
+      pan.setAttribute('aria-label', tr.name + ' pan'); pan.style.width = '70px';
+      const panLab = document.createElement('div'); panLab.style.cssText = 'font-size:10px;color:var(--dim)';
+      const btns = document.createElement('div'); btns.style.cssText = 'display:flex;gap:4px';
+      const mute = document.createElement('button'); mute.type = 'button'; mute.textContent = 'M';
+      const solo = document.createElement('button'); solo.type = 'button'; solo.textContent = 'S';
+      const paint = () => {
+        pct.textContent = Math.round(tr.vol * 100) + '%';
+        panLab.textContent = Math.abs(tr.pan || 0) < 0.05 ? 'centre' : (tr.pan > 0 ? 'R ' : 'L ') + Math.round(Math.abs(tr.pan) * 100);
+        mute.style.background = tr.mute ? 'var(--lamp)' : ''; solo.style.background = tr.solo ? 'var(--lamp)' : '';
+        mute.style.color = tr.mute ? 'var(--ink)' : ''; solo.style.color = tr.solo ? 'var(--ink)' : '';
+      };
+      fader.addEventListener('input', () => { setTrackVol(tr, +fader.value); paint(); });
+      pan.addEventListener('input', () => { tr.pan = +pan.value; if (tr.bus) tr.bus.pan.pan.value = tr.pan; paint(); });
+      mute.addEventListener('click', () => { tr.mute = !tr.mute; render(); paint(); });
+      solo.addEventListener('click', () => { tr.solo = !tr.solo; render(); paint(); });
+      btns.append(mute, solo);
+      col.append(nm, fader, pct, pan, panLab, btns);
+      strips.append(col);
+      paint();
+    });
+  };
+  build();
+  close.addEventListener('click', () => frame.remove());
+  let st = null;
+  head.addEventListener('pointerdown', e => { if (e.target === close) return; st = { x: e.clientX, y: e.clientY, l: frame.offsetLeft, t: frame.offsetTop }; head.setPointerCapture(e.pointerId); });
+  head.addEventListener('pointermove', e => { if (!st) return; frame.style.left = (st.l + e.clientX - st.x) + 'px'; frame.style.top = (st.t + e.clientY - st.y) + 'px'; });
+  head.addEventListener('pointerup', () => { st = null; });
+  frame.addEventListener('keydown', e => { if (e.key === 'Escape') frame.remove(); });
+  window.nlMixerRebuild = build;
+}
+// Pro Mode switch in Settings
+// Pro Mode button in the top bar, like Beginner mode. Pro Mode shows the automation lanes and the mixer button.
+(function proButton() {
+  const pb = document.createElement('button'); pb.type = 'button'; pb.id = 'proBtn'; pb.className = 'fbtn';
+  pb.title = 'Pro Mode: automation lanes and the mixer';
+  let on = PRO_ON();
+  const paint = () => {
+    pb.textContent = on ? 'Pro: on' : 'Pro';
+    pb.setAttribute('aria-pressed', String(on));
+    document.body.classList.toggle('pro', on);
+    const mx = document.getElementById('mixBtn'); if (mx) mx.hidden = !on;
+  };
+  pb.addEventListener('click', () => {
+    on = !on;
+    try { localStorage.setItem('nl-pro', on ? '1' : '0'); } catch (e) {}
+    paint(); render();
+  });
+  $('folderBar').insertBefore(pb, $('settingsBtn'));
+  const mx = document.createElement('button'); mx.type = 'button'; mx.id = 'mixBtn'; mx.className = 'fbtn'; mx.textContent = 'Mixer';
+  mx.title = 'Open the mixer';
+  mx.addEventListener('click', openMixer);
+  $('folderBar').insertBefore(mx, $('settingsBtn'));
+  paint();
+})();
+
+// ---------- Piano roll scale: pick a root and a scale, and the in-key rows light up ----------
+(function rollScaleBar() {
+  const slot = $('rollScaleSlot'); if (!slot) return;
+  const bar = document.createElement('div'); bar.id = 'rollScale';
+  bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0;font-size:12px';
+  const kLab = document.createElement('label'); kLab.textContent = 'Key ';
+  const key = document.createElement('select'); key.id = 'rollKey'; key.setAttribute('aria-label', 'Key');
+  NOTE_NAMES.forEach((n, i) => key.append(new Option(n, i)));
+  kLab.append(key);
+  const mLab = document.createElement('label'); mLab.textContent = 'Scale ';
+  const mode = document.createElement('select'); mode.id = 'rollMode'; mode.setAttribute('aria-label', 'Scale');
+  Object.keys(SCALES).forEach(n => mode.append(new Option(n, n)));
+  mLab.append(mode);
+  const hiLab = document.createElement('label'); hiLab.style.cssText = 'display:flex;gap:4px;align-items:center';
+  const hi = document.createElement('input'); hi.type = 'checkbox'; hi.id = 'rollHi'; hi.checked = scaleHighlight;
+  hiLab.append(hi, document.createTextNode('Highlight in-key rows'));
+  const tip = document.createElement('span'); tip.className = 'dim'; tip.style.fontSize = '11px';
+  tip.textContent = 'Shaded rows are in the key. Gold marks the root. Notes outside the scale have a red outline.';
+  bar.append(kLab, mLab, hiLab, tip);
+  slot.append(bar);
+  // Changing it here changes the key and scale for the synth editor too (they share one setting)
+  const apply = () => {
+    scaleKey = +key.value; scaleName = mode.value; scaleHighlight = hi.checked;
+    const sk = $('keySel'), sm = $('modeSel');
+    if (sk) sk.value = String(scaleKey);
+    if (sm) sm.value = scaleName;
+    renderRoll();
+  };
+  key.addEventListener('change', apply); mode.addEventListener('change', apply); hi.addEventListener('change', apply);
+  window.nlSyncScaleBar = () => {
+    key.value = String(scaleKey); mode.value = scaleName; hi.checked = scaleHighlight;
+  };
+  window.nlSyncScaleBar();
+})();
+
+// ---------- Pro Mode: volume point by point on the soundwave. Grab a point and drag it up (louder) or down (quieter). ----------
+const envValueAt = (pts, t) => {
+  if (!pts.length) return 1;
+  if (t <= pts[0].t) return pts[0].g;
+  if (t >= pts[pts.length - 1].t) return pts[pts.length - 1].g;
+  for (let i = 1; i < pts.length; i++) if (t <= pts[i].t) {
+    const a = pts[i - 1], b = pts[i], k = (t - a.t) / Math.max(1e-6, b.t - a.t);
+    return a.g + (b.g - a.g) * k;
+  }
+  return pts[pts.length - 1].g;
+};
+// Schedules a take's point volumes onto a gain control. "from" is the take's own time, "when" the audio time it starts at.
+function envSchedule(param, pts, from, when) {
+  param.cancelScheduledValues(when);
+  param.setValueAtTime(envValueAt(pts, from), when);
+  pts.filter(p => p.t > from).forEach(p => param.linearRampToValueAtTime(p.g, when + (p.t - from)));
+}
+// The points a take starts with: evenly spaced across the take, all at normal volume (1.0 = unchanged, 2.0 = double)
+function defaultEnv(c) {
+  const n = Math.max(4, Math.min(48, Math.round(c.dur * 4) + 1));
+  return Array.from({ length: n }, (_, k) => ({ t: c.dur * k / (n - 1), g: 1 }));
+}
+// Draws the points on one take. Points sit on a line: top is 2x volume, middle is normal, bottom is silent.
+function drawEnv(el, c) {
+  el.querySelectorAll('.envBox').forEach(n => n.remove());
+  if (!PRO_ON() || c.live || c.midi) return;
+  const W = el.offsetWidth, H = el.offsetHeight;
+  const pts = c.env || defaultEnv(c);
+  const box = document.createElement('div'); box.className = 'envBox';
+  box.style.cssText = 'position:absolute;left:0;top:0;width:' + W + 'px;height:' + H + 'px;pointer-events:none;z-index:3';
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('width', W); svg.setAttribute('height', H);
+  const yOf = g => H * (1 - Math.min(2, Math.max(0, g)) / 2);
+  const xOf = t => (t / c.dur) * W;
+  const line = document.createElementNS(NS, 'polyline');
+  line.setAttribute('points', pts.map(p => xOf(p.t).toFixed(1) + ',' + yOf(p.g).toFixed(1)).join(' '));
+  line.setAttribute('fill', 'none'); line.setAttribute('stroke', '#ffd27a'); line.setAttribute('stroke-width', '2');
+  svg.append(line);
+  pts.forEach((p, k) => {
+    const dot = document.createElementNS(NS, 'circle');
+    dot.setAttribute('cx', xOf(p.t)); dot.setAttribute('cy', yOf(p.g)); dot.setAttribute('r', 5);
+    dot.setAttribute('fill', '#ffd27a'); dot.setAttribute('stroke', '#120a1e'); dot.setAttribute('stroke-width', '1.5');
+    dot.style.cssText = 'pointer-events:auto;cursor:ns-resize';
+    dot.dataset.k = k;
+    svg.append(dot);
+  });
+  box.append(svg);
+  el.append(box);
+}
+window.nlDrawEnv = drawEnv;
+// Grabbing a point: drag it up or down. The first grab makes this take's own point list.
+(function envDrag() {
+  let drag = null, el = null, c = null;
+  document.addEventListener('pointerdown', e => {
+    const dot = e.target.closest && e.target.closest('.envBox circle');
+    if (!dot || e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    el = dot.closest('.clip'); c = tracks.flatMap(t => t.clips).find(x => x.id === el.dataset.id);
+    if (!c) return;
+    if (!c.env) c.env = defaultEnv(c);
+    drag = { k: +dot.dataset.k, id: e.pointerId };
+    dot.setPointerCapture(e.pointerId);
+    showReadout(e, c.env[drag.k].g);
+  }, true);
+  document.addEventListener('pointermove', e => {
+    if (!drag || !c) return;
+    const H = el.offsetHeight, r = el.getBoundingClientRect();
+    const y = e.clientY - r.top;
+    const g = Math.max(0, Math.min(2, 2 * (1 - y / H)));
+    c.env[drag.k].g = Math.round(g * 100) / 100;
+    drawEnv(el, c);
+    showReadout(e, c.env[drag.k].g);
+  });
+  document.addEventListener('pointerup', () => { if (drag) { drag = null; c = null; el = null; hideReadout(); } });
+  function showReadout(e, g) {
+    let t = document.getElementById('envReadout');
+    if (!t) { t = document.createElement('div'); t.id = 'envReadout'; t.style.cssText = 'position:fixed;z-index:9600;pointer-events:none;background:var(--panel);border:1px solid var(--lamp);border-radius:8px;padding:2px 8px;font-size:12px;color:var(--text)'; document.body.append(t); }
+    t.textContent = Math.round(g * 100) + '% volume';
+    t.style.left = (e.clientX + 14) + 'px'; t.style.top = (e.clientY - 26) + 'px';
+  }
+  function hideReadout() { const t = document.getElementById('envReadout'); if (t) t.remove(); }
+})();
+
+// Settings: frequency colours on the waveforms
+(function freqSwitch() {
+  const sp = $('settingsPanel'); if (!sp) return;
+  const lab = document.createElement('label'); lab.className = 'lookrow';
+  const t = document.createElement('span'); t.textContent = 'Frequency colours on waveforms';
+  const cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = FREQ_ON();
+  cb.addEventListener('change', () => { try { localStorage.setItem('nl-freqcolor', cb.checked ? '1' : '0'); } catch (e) {} render(); });
+  lab.append(t, cb); sp.append(lab);
+})();
 </script>
 </body>
 </html>
